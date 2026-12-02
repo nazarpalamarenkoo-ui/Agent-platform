@@ -21,6 +21,12 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
     restart: unless-stopped
 
   frontend:
@@ -33,14 +39,13 @@ services:
     ports:
       - "3000:80"
     depends_on:
-      - app
+      app:
+        condition: service_healthy
     restart: unless-stopped
 
   worker:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
     image: platform-backend:latest
+    pull_policy: never
     command: arq src.worker.arq_worker.WorkerSettings
     volumes:
       - ./backend:/app
@@ -51,6 +56,8 @@ services:
       - SERVICE_NAME=platform-worker
       - REDIS_URL=redis://redis:6379/0
     depends_on:
+      app:
+        condition: service_started
       postgres:
         condition: service_healthy
       qdrant:
@@ -143,6 +150,37 @@ services:
     ports:
       - "8081:8080"
 
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--web.enable-lifecycle"
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    depends_on:
+      app:
+        condition: service_healthy
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    ports:
+      - "3001:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
 volumes:
   postgres_data:
     name: backend_postgres_data
@@ -152,3 +190,7 @@ volumes:
     name: backend_redis_data
   hf_cache:
     name: backend_hf_cache
+  prometheus_data:
+    name: backend_prometheus_data
+  grafana_data:
+    name: backend_grafana_data
