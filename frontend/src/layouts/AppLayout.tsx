@@ -34,7 +34,7 @@ export function AppLayout() {
   return (
     <div className="min-h-screen">
       <header className="border-b border-hairline/15">
-        <div className="mx-auto flex h-14 max-w-5xl items-center gap-8 px-6">
+        <div className="mx-auto flex h-14 max-w-7xl items-center gap-8 px-4 sm:px-6 lg:px-8">
           <span className="font-serif text-lg">{APP_NAME}</span>
 
           <nav
