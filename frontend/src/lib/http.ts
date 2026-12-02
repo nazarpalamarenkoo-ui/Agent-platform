@@ -1,4 +1,4 @@
-import { clearSession, getToken } from "@/auth/session"
+import { clearSession, getToken, setToken } from "@/auth/session"
 import type { ValidationErrorItem } from "@/types/Index"
 
 const rawBase = import.meta.env.VITE_API_URL as string | undefined
@@ -115,11 +115,42 @@ function toApiError(response: Response, data: unknown): ApiError {
   return new ApiError(response.status, message, detail, retry > 0 ? retry : null)
 }
 
+let refreshPromise: Promise<string | null> | null = null
+
+async function tryRefreshAccessToken(): Promise<string | null> {
+  if (refreshPromise) return refreshPromise
+  refreshPromise = (async () => {
+    try {
+      const resp = await fetch(`${API_URL}/auth/refresh`, {
+        method: "POST",
+        headers: { Accept: "application/json" },
+        credentials: "include",
+      })
+      if (!resp.ok) return null
+      const data = parseBody(await resp.text())
+      if (data && typeof data === "object" && "access_token" in data) {
+        const next = (data as { access_token: unknown }).access_token
+        if (typeof next === "string" && next.trim()) {
+          setToken(next)
+          return next
+        }
+      }
+      return null
+    } catch {
+      return null
+    } finally {
+      refreshPromise = null
+    }
+  })()
+  return refreshPromise
+}
+
 async function send(
   method: string,
   path: string,
   body: unknown,
   config: RequestConfig = {},
+  isRetry = false,
 ): Promise<Response> {
   const { query, auth = true, signal } = config
 
@@ -136,6 +167,7 @@ async function send(
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
+      credentials: "include",
       signal,
     })
   } catch (error) {
@@ -144,6 +176,12 @@ async function send(
   }
 
   if (!response.ok) {
+    if (response.status === 401 && auth && !isRetry && path !== "/auth/refresh") {
+      const refreshed = await tryRefreshAccessToken()
+      if (refreshed) {
+        return send(method, path, body, config, true)
+      }
+    }
     const data = parseBody(await response.text())
     if (response.status === 401 && auth) clearSession()
     throw toApiError(response, data)

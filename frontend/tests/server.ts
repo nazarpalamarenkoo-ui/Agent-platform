@@ -4,6 +4,10 @@ import { setupServer } from "msw/node"
 const BASE = "http://localhost:8000"
 
 export const server = setupServer(
+  http.post(`${BASE}/auth/refresh`, () =>
+    HttpResponse.json({ detail: "No refresh token" }, { status: 401 }),
+  ),
+  http.post(`${BASE}/auth/logout`, () => new HttpResponse(null, { status: 204 })),
   http.get(`${BASE}/notifications/unread-count`, () => HttpResponse.json({ unread: 0 })),
   http.get(`${BASE}/config-bundles`, () => HttpResponse.json([])),
   http.get(`${BASE}/agents`, () => HttpResponse.json([])),

@@ -1,8 +1,8 @@
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
-from src.api.auth.auth import get_current_user
+from src.api.auth.auth import get_current_user, invalidate_user_cache_from_request
 from src.db.models.users import User
 from src.dependencies import get_user_service
 from src.schemas.user import ChangePassword, UserRead, UserUpdate
@@ -37,11 +37,13 @@ async def get_user(
 async def update_user(
     user_id: int,
     body: UserUpdate,
+    request: Request,
     actor: User = Depends(get_current_user),
     service: UserService = Depends(get_user_service),
 ) -> UserRead:
     try:
         user = await service.update_user(actor, user_id, body.username, body.email)
+        await invalidate_user_cache_from_request(request, user_id)
         return UserRead.model_validate(user)
     except ForbiddenError as e:
         raise HTTPException(status_code=403, detail=str(e))
@@ -71,11 +73,13 @@ async def change_password(
 @router.delete("/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_user(
     user_id: int,
+    request: Request,
     actor: User = Depends(get_current_user),
     service: UserService = Depends(get_user_service),
 ) -> None:
     try:
         await service.delete_user(actor, user_id)
+        await invalidate_user_cache_from_request(request, user_id)
     except ForbiddenError as e:
         raise HTTPException(status_code=403, detail=str(e))
     except NotFoundError as e:

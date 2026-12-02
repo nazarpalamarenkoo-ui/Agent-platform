@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException
 
-from src.api.auth.admin.auth import require_admin
+from src.api.auth.auth import require_admin
 from src.db.models.users import User
 from src.dependencies import get_admin_user_content_service
 from src.schemas.admin_skills import (

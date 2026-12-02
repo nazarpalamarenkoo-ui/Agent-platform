@@ -1,5 +1,5 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
-from src.api.auth.admin.auth import require_super_admin, require_admin
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from src.api.auth.auth import invalidate_user_cache_from_request, require_admin, require_super_admin
 from src.db.models.users import User
 from src.dependencies import get_user_service
 from src.schemas.user import AdminUserRead, RoleUpdate, TokenLimitUpdate
@@ -21,11 +21,13 @@ async def list_admins(
 async def set_user_role(
     user_id: int,
     body: RoleUpdate,
+    request: Request,
     actor: User = Depends(require_super_admin),
     service: UserService = Depends(get_user_service),
 ) -> AdminUserRead:
     try:
         user = await service.set_role(actor, user_id, body.role)
+        await invalidate_user_cache_from_request(request, user_id)
         return AdminUserRead.model_validate(user)
     except NotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
@@ -66,11 +68,13 @@ async def get_user(
 async def set_token_limit(
     user_id: int,
     body: TokenLimitUpdate,
+    request: Request,
     actor: User = Depends(require_admin),
     service: UserService = Depends(get_user_service),
 ) -> AdminUserRead:
     try:
         user = await service.set_token_limit(actor, user_id, body.token_limit)
+        await invalidate_user_cache_from_request(request, user_id)
         return AdminUserRead.model_validate(user)
     except NotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
@@ -81,11 +85,13 @@ async def set_token_limit(
 @router.post("/users/{user_id}/reset-usage", response_model=AdminUserRead)
 async def reset_usage(
     user_id: int,
+    request: Request,
     actor: User = Depends(require_admin),
     service: UserService = Depends(get_user_service),
 ) -> AdminUserRead:
     try:
         user = await service.reset_usage(actor, user_id)
+        await invalidate_user_cache_from_request(request, user_id)
         return AdminUserRead.model_validate(user)
     except NotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))

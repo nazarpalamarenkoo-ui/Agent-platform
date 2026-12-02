@@ -16,7 +16,7 @@ class TestUserCreation:
         assert sample_user.id is not None
         assert sample_user.username == "testuser"
         assert sample_user.email == "test@example.com"
-        assert sample_user.token_limit == 100_000
+        assert sample_user.token_limit == 500_000
         assert sample_user.tokens_used == 0
         assert sample_user.created_at is not None
 

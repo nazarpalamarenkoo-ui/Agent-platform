@@ -2,6 +2,7 @@ from typing import Optional, Sequence
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import noload
 
 from src.repositories.base_repo import BaseRepository
 from src.db.enums.user_role import UserRole
@@ -12,6 +13,15 @@ class UserRepository(BaseRepository[User]):
 
     def __init__(self, session: AsyncSession):
         super().__init__(session, User)
+
+    async def get_auth_user_by_id(self, user_id: int) -> Optional[User]:
+        """Lightweight PK lookup for auth that skips selectin loading of configs and token_usage_events."""
+        result = await self.session.execute(
+            select(User)
+            .options(noload(User.configs), noload(User.token_usage_events))
+            .where(User.id == user_id)
+        )
+        return result.scalar_one_or_none()
 
     async def get_by_username(self, username: str) -> Optional[User]:
         result = await self.session.execute(

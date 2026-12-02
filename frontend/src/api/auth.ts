@@ -12,6 +12,12 @@ export const authApi = {
   login: (body: SignInArgs) =>
     http.post<Token>("/auth/login", body, { auth: false }),
 
+  refresh: () =>
+    http.post<Token>("/auth/refresh", undefined, { auth: false }),
+
+  logout: () =>
+    http.post<void>("/auth/logout", undefined, { auth: false }),
+
   signup: (body: SignUpArgs) =>
     http.post<DetailResponse>("/auth/signup", body, { auth: false }),
 

@@ -1,7 +1,7 @@
 import logging
 
 from arq.connections import ArqRedis
-from fastapi import Depends
+from fastapi import Depends, Request
 
 from src.api.auth.auth import get_current_user
 from src.api.routers.errors import too_many_requests
@@ -16,6 +16,9 @@ HINT_DEFAULT_LIMIT = 20
 
 DRAFT_WINDOW_SECONDS = 3600
 DRAFT_DEFAULT_LIMIT = 5
+
+AUTH_WINDOW_SECONDS = 900
+AUTH_DEFAULT_LIMIT = 20
 
 
 async def check_rate_limit(redis, key: str, limit: int, window_seconds: int) -> None:
@@ -47,3 +50,25 @@ async def enforce_draft_rate_limit(
 ) -> None:
     limit = getattr(settings, "DRAFT_RATE_LIMIT_PER_HOUR", DRAFT_DEFAULT_LIMIT)
     await check_rate_limit(redis, f"ratelimit:draft:{actor.id}", limit, DRAFT_WINDOW_SECONDS)
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("X-Forwarded-For")
+    if forwarded:
+        first = forwarded.split(",")[0].strip()
+        if first:
+            return first
+    real_ip = request.headers.get("X-Real-IP")
+    if real_ip and real_ip.strip():
+        return real_ip.strip()
+    return request.client.host if request.client else "unknown"
+
+
+async def enforce_auth_rate_limit(request: Request) -> None:
+    redis = getattr(request.app.state, "arq_pool", None)
+    if redis is None:
+        return
+    limit = getattr(settings, "AUTH_RATE_LIMIT_PER_15MIN", AUTH_DEFAULT_LIMIT)
+    ip = _client_ip(request)
+    path = request.url.path.strip("/").replace("/", ":")
+    await check_rate_limit(redis, f"ratelimit:auth:{path}:{ip}", limit, AUTH_WINDOW_SECONDS)
