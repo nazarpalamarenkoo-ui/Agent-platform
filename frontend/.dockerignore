@@ -1,3 +1,10 @@
 node_modules
 dist
 .git
+.vite
+coverage
+tests
+src/**/*.test.ts
+src/**/*.test.tsx
+*.log
+.vscode
