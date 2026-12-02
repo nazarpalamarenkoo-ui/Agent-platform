@@ -183,6 +183,7 @@ async def test_hint_empty_proposal_has_defaults(client, me):
         "knowledge_packs": [],
         "gaps": [],
         "generated_skill": None,
+        "draft_job_id": None,
         "reasoning": "",
     }
 

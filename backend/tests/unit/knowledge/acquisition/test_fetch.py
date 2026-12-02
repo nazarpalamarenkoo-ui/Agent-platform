@@ -202,3 +202,34 @@ class TestFetcherConcurrency:
 
         assert len(results) == 6
         assert peak == 2
+
+
+class TestFetcherSSRFProtection:
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "unsafe_url",
+        [
+            "http://127.0.0.1/admin",
+            "http://localhost:8000/secret",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.5/internal",
+            "http://192.168.1.1/router",
+            "http://172.16.0.2/service",
+            "http://[::1]:6379/",
+            "http://redis:6379/",
+            "http://qdrant:6333/",
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "file:///etc/passwd",
+            "ftp://example.com/file.txt",
+        ],
+    )
+    async def test_blocks_private_loopback_and_internal_urls_without_http_call(
+        self, fetcher, mock_client, unsafe_url
+    ):
+        mock_client.get = AsyncMock()
+
+        with pytest.raises(FetcherBlockedError):
+            await fetcher.fetch(unsafe_url)
+
+        mock_client.get.assert_not_called()

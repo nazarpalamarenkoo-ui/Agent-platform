@@ -1,17 +1,27 @@
 import json
 import asyncio
 import logging
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Iterator
-from openai import AsyncOpenAI, RateLimitError, APIError
+from openai import (
+    APIConnectionError,
+    APIError,
+    APITimeoutError,
+    AsyncOpenAI,
+    InternalServerError,
+    RateLimitError,
+)
+from src.core.metrics import metrics_registry
 from src.rag.retrieval.agentic.exceptions import LLMRateLimitError, LLMClientError, LLMParseError
 
 logger = logging.getLogger(__name__)
 
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 DEFAULT_MODEL = "openai/gpt-oss-120b"
+DEFAULT_TIMEOUT = 60.0
 
 
 @dataclass
@@ -59,6 +69,7 @@ class LLMClient:
         max_retries: int = 3,
         retry_delay: float = 2.0,
         max_tokens: int = 4000,
+        timeout: float = DEFAULT_TIMEOUT,
     ):
         self._client = AsyncOpenAI(
             api_key=api_key,
@@ -68,6 +79,7 @@ class LLMClient:
         self.max_retries = max_retries
         self.retry_delay = retry_delay
         self.max_tokens = max_tokens
+        self.timeout = timeout
         self.last_tokens_used: int = 0
 
     async def complete(
@@ -83,17 +95,30 @@ class LLMClient:
         last_error = None
 
         for attempt in range(self.max_retries):
+            call_start = time.perf_counter()
             try:
-                response = await self._client.chat.completions.create(
-                    model=self.model,
-                    messages=messages,
-                    max_tokens=self.max_tokens,
-                )
+                create_kwargs = {
+                    "model": self.model,
+                    "messages": messages,
+                    "max_tokens": self.max_tokens,
+                }
+                if self.timeout != DEFAULT_TIMEOUT:
+                    create_kwargs["timeout"] = self.timeout
+                response = await self._client.chat.completions.create(**create_kwargs)
+                call_duration = time.perf_counter() - call_start
                 usage = getattr(response, "usage", None)
                 prompt_toks = _extract_int(usage, "prompt_tokens")
                 completion_toks = _extract_int(usage, "completion_tokens")
                 total_toks = _extract_int(usage, "total_tokens") or (prompt_toks + completion_toks)
                 self.last_tokens_used = total_toks
+                metrics_registry.observe_llm_call(
+                    model=self.model,
+                    status="success",
+                    duration_seconds=call_duration,
+                    prompt_tokens=prompt_toks,
+                    completion_tokens=completion_toks,
+                    total_tokens=total_toks,
+                )
                 tracker = _active_tracker.get()
                 if tracker is not None and total_toks > 0:
                     tracker.add(
@@ -111,6 +136,11 @@ class LLMClient:
 
             except RateLimitError as e:
                 last_error = e
+                metrics_registry.observe_llm_call(
+                    model=self.model,
+                    status="rate_limit",
+                    duration_seconds=time.perf_counter() - call_start,
+                )
                 logger.warning(
                     f"Rate limit hit (attempt {attempt + 1}/{self.max_retries})"
                 )
@@ -121,7 +151,27 @@ class LLMClient:
                         "The request limit for the LLM API has been reached"
                     ) from e
 
+            except (APITimeoutError, APIConnectionError, InternalServerError) as e:
+                last_error = e
+                metrics_registry.observe_llm_call(
+                    model=self.model,
+                    status="transient_error",
+                    duration_seconds=time.perf_counter() - call_start,
+                )
+                logger.warning(
+                    f"Transient LLM error ({type(e).__name__}) (attempt {attempt + 1}/{self.max_retries})"
+                )
+                if attempt < self.max_retries - 1:
+                    await asyncio.sleep(self.retry_delay * (2 ** attempt))
+                else:
+                    raise LLMClientError(f"LLM API error after {self.max_retries} attempts: {e}") from e
+
             except APIError as e:
+                metrics_registry.observe_llm_call(
+                    model=self.model,
+                    status="api_error",
+                    duration_seconds=time.perf_counter() - call_start,
+                )
                 raise LLMClientError(f"LLM API error: {e}") from e
 
         raise LLMClientError("All attempts have been exhausted") from last_error
@@ -146,3 +196,10 @@ class LLMClient:
             raise LLMParseError(
                 f"Invalid JSON in the LLM response"
             ) from e
+
+    async def aclose(self) -> None:
+        close_fn = getattr(self._client, "aclose", None) or getattr(self._client, "close", None)
+        if close_fn is not None:
+            res = close_fn()
+            if asyncio.iscoroutine(res):
+                await res

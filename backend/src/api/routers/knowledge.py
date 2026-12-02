@@ -4,6 +4,7 @@ from arq.connections import ArqRedis
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from src.api.auth.auth import get_current_user, require_admin
+from src.core.logging import get_request_id
 from src.db.models.background_jobs import JobType
 from src.db.models.users import User
 from src.dependencies import (
@@ -20,6 +21,8 @@ from src.schemas.knowledge import (
     AgenticEvidenceResponse,
     EvaluationResponse,
     IngestFileRequest,
+    IngestGithubRequest,
+    IngestLlmsTxtRequest,
     IngestWebRequest,
     IterationResponse,
     JobCreatedResponse,
@@ -80,6 +83,53 @@ async def ingest_file(
 
 
 @router.post(
+    "/ingest/llms-txt",
+    response_model=CorpusBuilderResult,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_admin)],
+)
+async def ingest_from_llms_txt(
+    body: IngestLlmsTxtRequest,
+    service: KnowledgeService = Depends(get_knowledge_service),
+):
+    try:
+        return await service.ingest_from_llms_txt(
+            url=body.url,
+            document_type=body.document_type,
+            knowledge_type=body.knowledge_type,
+            knowledge_pack_id=body.knowledge_pack_id,
+            follow_links=body.follow_links,
+            max_pages=body.max_pages,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.post(
+    "/ingest/github",
+    response_model=CorpusBuilderResult,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_admin)],
+)
+async def ingest_from_github(
+    body: IngestGithubRequest,
+    service: KnowledgeService = Depends(get_knowledge_service),
+):
+    try:
+        return await service.ingest_from_github(
+            repo=body.repo,
+            document_type=body.document_type,
+            knowledge_type=body.knowledge_type,
+            knowledge_pack_id=body.knowledge_pack_id,
+            branch=body.branch,
+            docs_path=body.docs_path,
+            max_files=body.max_files,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.post(
     "/ingest/web",
     response_model=JobCreatedResponse,
     status_code=status.HTTP_202_ACCEPTED,
@@ -102,6 +152,9 @@ async def ingest_from_web(
 
     # query, document_type, knowledge_type, knowledge_pack_id
     payload = body.model_dump(mode="json")
+    req_id = get_request_id()
+    if req_id and req_id != "-":
+        payload["request_id"] = req_id
     job = await job_repo.create(
         job_type=JobType.DISCOVERY_INGEST, user_id=actor.id, payload=payload
     )
@@ -141,22 +194,35 @@ async def get_ingest_job(
     return job
 
 
-@router.post("/search", response_model=list[SearchResultResponse])
+@router.post(
+    "/search",
+    response_model=list[SearchResultResponse],
+    dependencies=[Depends(require_admin)],
+)
 async def search(
     body: SearchRequest,
     actor: User = Depends(get_current_user),
     service: KnowledgeService = Depends(get_knowledge_service),
     bundle_service: ConfigBundleService = Depends(get_config_bundle_service),
 ):
-    await _ensure_bundle_access(actor, body.config_bundle_id, bundle_service)
     try:
-        results = await service.search(
-            query=body.query,
-            limit=body.limit,
-            top_n=body.top_n,
-            k=body.k,
-            config_bundle_id=body.config_bundle_id,
-        )
+        if body.knowledge_pack_slugs:
+            results = await service.search_by_slugs(
+                query=body.query,
+                slugs=body.knowledge_pack_slugs,
+                limit=body.limit,
+                top_n=body.top_n,
+                k=body.k,
+            )
+        else:
+            await _ensure_bundle_access(actor, body.config_bundle_id, bundle_service)
+            results = await service.search(
+                query=body.query,
+                limit=body.limit,
+                top_n=body.top_n,
+                k=body.k,
+                config_bundle_id=body.config_bundle_id,
+            )
         return [
             SearchResultResponse(id=r.id, score=r.score, payload=r.payload)
             for r in results
@@ -166,19 +232,29 @@ async def search(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
-@router.post("/search/agentic", response_model=SearchAgenticResponse)
+@router.post(
+    "/search/agentic",
+    response_model=SearchAgenticResponse,
+    dependencies=[Depends(require_admin)],
+)
 async def search_agentic(
     body: SearchAgenticRequest,
     actor: User = Depends(get_current_user),
     service: KnowledgeService = Depends(get_knowledge_service),
     bundle_service: ConfigBundleService = Depends(get_config_bundle_service),
 ):
-    await _ensure_bundle_access(actor, body.config_bundle_id, bundle_service)
     try:
-        context = await service.search_agentic(
-            query=body.query,
-            config_bundle_id=body.config_bundle_id,
-        )
+        if body.knowledge_pack_slugs:
+            context = await service.search_agentic_by_slugs(
+                query=body.query,
+                slugs=body.knowledge_pack_slugs,
+            )
+        else:
+            await _ensure_bundle_access(actor, body.config_bundle_id, bundle_service)
+            context = await service.search_agentic(
+                query=body.query,
+                config_bundle_id=body.config_bundle_id,
+            )
 
         if context is None:
             return SearchAgenticResponse(

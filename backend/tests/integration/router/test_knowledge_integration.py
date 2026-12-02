@@ -101,6 +101,8 @@ ADMIN_ONLY_ENDPOINTS = [
     ("POST", "/knowledge/ingest/file"),
     ("POST", "/knowledge/ingest/web"),
     ("GET", "/knowledge/ingest/jobs/1"),
+    ("POST", "/knowledge/search"),
+    ("POST", "/knowledge/search/agentic"),
 ]
 
 
@@ -228,28 +230,28 @@ async def test_get_job_of_another_type_returns_404(client, as_admin, db_session)
     assert response.status_code == 404, response.text
 
 
-async def test_search_without_bundle_id_returns_422(client, knowledge_service):
+async def test_search_without_bundle_id_returns_422(client, as_admin, knowledge_service):
     response = await client.post("/knowledge/search", json={"query": "q"})
 
     assert response.status_code == 422, response.text
     knowledge_service.search.assert_not_awaited()
 
 
-async def test_search_in_foreign_bundle_returns_404(
-    client, knowledge_service, another_user, make_agent, make_bundle
+async def test_search_regular_user_is_forbidden(
+    client, knowledge_service, sample_user, make_agent, make_bundle
 ):
-    bundle = await make_bundle(another_user, await make_agent())
+    bundle = await make_bundle(sample_user, await make_agent())
 
     response = await client.post(
         "/knowledge/search", json={"query": "q", "config_bundle_id": bundle.id}
     )
 
-    assert response.status_code == 404, response.text
+    assert response.status_code == 403, response.text
     knowledge_service.search.assert_not_awaited()
 
 
-async def test_search_in_own_bundle_calls_service(
-    client, knowledge_service, sample_user, make_agent, make_bundle
+async def test_search_as_admin_calls_service(
+    client, as_admin, knowledge_service, sample_user, make_agent, make_bundle
 ):
     bundle = await make_bundle(sample_user, await make_agent())
     knowledge_service.search.return_value = []
@@ -265,21 +267,24 @@ async def test_search_in_own_bundle_calls_service(
     assert knowledge_service.search.await_args.kwargs["query"] == "q"
 
 
-async def test_search_as_admin_can_use_foreign_bundle(
-    client, as_admin, knowledge_service, another_user, make_agent, make_bundle
+async def test_search_as_admin_by_slugs_calls_service(
+    client, as_admin, knowledge_service
 ):
-    bundle = await make_bundle(another_user, await make_agent())
-    knowledge_service.search.return_value = []
+    knowledge_service.search_by_slugs.return_value = []
 
     response = await client.post(
-        "/knowledge/search", json={"query": "q", "config_bundle_id": bundle.id}
+        "/knowledge/search", json={"query": "q", "knowledge_pack_slugs": ["pack-1"]}
     )
 
     assert response.status_code == 200, response.text
+    assert response.json() == []
+    knowledge_service.search_by_slugs.assert_awaited_once_with(
+        query="q", slugs=["pack-1"], limit=20, top_n=5, k=60
+    )
 
 
 async def test_search_service_value_error_returns_400(
-    client, knowledge_service, sample_user, make_agent, make_bundle
+    client, as_admin, knowledge_service, sample_user, make_agent, make_bundle
 ):
     bundle = await make_bundle(sample_user, await make_agent())
     knowledge_service.search.side_effect = ValueError("broken")
@@ -292,13 +297,13 @@ async def test_search_service_value_error_returns_400(
     assert "broken" in response.json()["detail"]
 
 
-async def test_search_agentic_without_bundle_id_returns_422(client):
+async def test_search_agentic_without_bundle_id_returns_422(client, as_admin):
     response = await client.post("/knowledge/search/agentic", json={"query": "q"})
 
     assert response.status_code == 422, response.text
 
 
-async def test_search_agentic_in_foreign_bundle_returns_404(
+async def test_search_agentic_regular_user_is_forbidden(
     client, another_user, make_agent, make_bundle
 ):
     bundle = await make_bundle(another_user, await make_agent())
@@ -307,11 +312,11 @@ async def test_search_agentic_in_foreign_bundle_returns_404(
         "/knowledge/search/agentic", json={"query": "q", "config_bundle_id": bundle.id}
     )
 
-    assert response.status_code == 404, response.text
+    assert response.status_code == 403, response.text
 
 
 async def test_search_agentic_without_context_returns_empty_response(
-    client, knowledge_service, sample_user, make_agent, make_bundle
+    client, as_admin, knowledge_service, sample_user, make_agent, make_bundle
 ):
     bundle = await make_bundle(sample_user, await make_agent())
     knowledge_service.search_agentic.return_value = None

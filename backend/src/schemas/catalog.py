@@ -6,6 +6,7 @@ from src.schemas.skill_drafts import SkillDraftResult
 
 class HintRequest(BaseModel):
     intent: str = Field(min_length=1, max_length=1000)
+    async_skill_generation: bool = True
 
     @field_validator("intent")
     @classmethod
@@ -44,4 +45,5 @@ class HintResponse(BaseModel):
     knowledge_packs: list[HintItem] = Field(default_factory=list)
     gaps: list[HintGap] = Field(default_factory=list)
     generated_skill: SkillDraftResult | None = None
+    draft_job_id: int | None = None
     reasoning: str = ""

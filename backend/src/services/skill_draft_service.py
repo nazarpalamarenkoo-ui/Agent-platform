@@ -2,6 +2,7 @@ import logging
 
 from arq.connections import ArqRedis
 from src.catalog.draft.planner import DraftPlanner
+from src.core.logging import get_request_id
 from src.schemas.skill_drafts import PackRef, PackSuggestion
 from src.catalog.draft.sources import WARN_NO_PACKS, collect_snippets
 from src.db.models.background_jobs import JobStatus, JobType
@@ -121,6 +122,9 @@ class SkillDraftService:
             "snippets": snippets,
             "retrieval_warnings": warnings,
         }
+        req_id = get_request_id()
+        if req_id and req_id != "-":
+            payload["request_id"] = req_id
         job = await self.job_repo.create(
             job_type=JobType.SKILL_GENERATION, user_id=actor.id, payload=payload
         )

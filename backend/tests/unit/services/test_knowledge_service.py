@@ -54,6 +54,24 @@ class TestIngestFile:
         with pytest.raises(RuntimeError, match="boom"):
             await service.ingest_file("file.pdf", "dt", "kt", 1)
 
+    @pytest.mark.parametrize(
+        "unsafe_path",
+        [
+            "../../etc/passwd",
+            "..\\..\\Windows\\win.ini",
+            "/etc/passwd",
+            "/app/.env",
+            ".env.production",
+            "docs/../../../secret.txt",
+            "",
+        ],
+    )
+    async def test_rejects_path_traversal_and_sensitive_files(self, service, corpus_builder, unsafe_path):
+        with pytest.raises(ValueError):
+            await service.ingest_file(unsafe_path, "dt", "kt", 1)
+
+        corpus_builder.build_from_path.assert_not_awaited()
+
 
 class TestIngestFromWeb:
     async def test_delegates_to_build_from_search(self, service, corpus_builder):

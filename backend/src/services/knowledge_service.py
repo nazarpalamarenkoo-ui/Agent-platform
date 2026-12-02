@@ -1,5 +1,7 @@
 import logging
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from src.config import settings
 from src.db.enums.document_type import DocumentType
 from src.db.enums.knowledge_types import KnowledgeType
 from src.knowledge.corpus.builder import CorpusBuilder
@@ -14,6 +16,39 @@ from src.repositories.knowledge_domain_repo import KnowledgeDomainRepository
 from src.repositories.tag_repo import TagRepository
 
 logger = logging.getLogger(__name__)
+
+_FORBIDDEN_PREFIXES = ("/etc/", "/proc/", "/sys/", "/root/", "/var/run/", "c:/windows", "c:\\windows")
+_FORBIDDEN_FILENAMES = {".env", ".env.local", ".env.production", "passwd", "shadow", "id_rsa"}
+
+
+def validate_safe_ingest_path(source: str, allowed_dir: str | None = None) -> str:
+    """Prevent path traversal and reading sensitive system/config files during file ingestion."""
+    if not source or not source.strip() or "\x00" in source:
+        raise ValueError("Invalid file source path")
+
+    cleaned = source.strip()
+    posix_parts = PurePosixPath(cleaned).parts
+    win_parts = PureWindowsPath(cleaned).parts
+    if ".." in posix_parts or ".." in win_parts:
+        raise ValueError(f"Path traversal ('..') is not allowed in source path: {source}")
+
+    lower_cleaned = cleaned.lower().replace("\\", "/")
+    if any(lower_cleaned.startswith(prefix) for prefix in _FORBIDDEN_PREFIXES):
+        raise ValueError(f"Access to system directory is forbidden: {source}")
+
+    basename = PurePosixPath(lower_cleaned).name
+    if basename in _FORBIDDEN_FILENAMES or basename.startswith(".env."):
+        raise ValueError(f"Access to sensitive file is forbidden: {source}")
+
+    configured_root = allowed_dir if allowed_dir is not None else getattr(settings, "INGEST_ALLOWED_DIR", None)
+    if configured_root:
+        root_path = Path(configured_root).resolve()
+        candidate = Path(cleaned)
+        resolved = (candidate if candidate.is_absolute() else (root_path / candidate)).resolve()
+        if not resolved.is_relative_to(root_path):
+            raise ValueError(f"Source path '{source}' is outside allowed ingestion directory")
+
+    return cleaned
 
 
 class KnowledgeService:
@@ -41,8 +76,9 @@ class KnowledgeService:
         knowledge_type: KnowledgeType,
         knowledge_pack_id: int,
     ) -> CorpusBuilderResult:
+        safe_source = validate_safe_ingest_path(source)
         return await self.corpus_builder.build_from_path(
-            source_paths=[source],
+            source_paths=[safe_source],
             knowledge_pack_id=knowledge_pack_id,
             document_type=document_type,
             knowledge_type=knowledge_type,
@@ -60,6 +96,46 @@ class KnowledgeService:
             knowledge_pack_id=knowledge_pack_id,
             document_type=document_type,
             knowledge_type=knowledge_type,
+        )
+
+    async def ingest_from_llms_txt(
+        self,
+        url: str,
+        document_type: DocumentType,
+        knowledge_type: KnowledgeType,
+        knowledge_pack_id: int,
+        *,
+        follow_links: bool = True,
+        max_pages: int = 30,
+    ) -> CorpusBuilderResult:
+        return await self.corpus_builder.build_from_llms_txt(
+            url=url,
+            knowledge_pack_id=knowledge_pack_id,
+            document_type=document_type,
+            knowledge_type=knowledge_type,
+            follow_links=follow_links,
+            max_pages=max_pages,
+        )
+
+    async def ingest_from_github(
+        self,
+        repo: str,
+        document_type: DocumentType,
+        knowledge_type: KnowledgeType,
+        knowledge_pack_id: int,
+        *,
+        branch: str = "main",
+        docs_path: str = "docs",
+        max_files: int = 50,
+    ) -> CorpusBuilderResult:
+        return await self.corpus_builder.build_from_github(
+            repo=repo,
+            knowledge_pack_id=knowledge_pack_id,
+            document_type=document_type,
+            knowledge_type=knowledge_type,
+            branch=branch,
+            docs_path=docs_path,
+            max_files=max_files,
         )
 
     async def _resolve_pack_slugs(self, config_bundle_id: int) -> list[str]:
@@ -111,3 +187,12 @@ class KnowledgeService:
             return []
         filters = SearchFilter(knowledge_packs=list(slugs))
         return await self.retrieval.retrieve_hybrid(query, limit, top_n, k, filters)
+
+    async def search_agentic_by_slugs(
+        self,
+        query: str,
+        slugs: list[str],
+    ) -> AgenticContext | None:
+        if not slugs:
+            return None
+        return await self.retrieval.retrieve_agentic(query, knowledge_packs=list(slugs))

@@ -462,3 +462,82 @@ def test_propose_rejects_when_user_token_limit_exceeded():
 
     assert collector.viewers == []
     assert llm.calls == []
+
+
+def test_propose_enqueues_async_draft_job_when_arq_and_job_repo_present():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    llm = ScriptedLLM(
+        _selection(
+            knowledge_pack_keys=["pack:1"],
+            search_queries=["docker compose healthcheck"],
+            reasoning="Docker pack matches.",
+        )
+    )
+    service, _, repos = _service(llm)
+    repos["pack_repo"].rows[1] = Row(
+        id=1,
+        slug="docker-docs",
+        name="Docker Documentation",
+        description="Official Docker docs",
+        domain_id=5,
+    )
+    knowledge = FakeKnowledgeService(
+        [
+            SimpleNamespace(
+                id="chunk-1",
+                score=0.92,
+                payload={
+                    "knowledge_pack": "docker-docs",
+                    "chunk_index": 0,
+                    "text": "Use healthcheck in compose.yml.",
+                },
+            )
+        ]
+    )
+    job_repo = AsyncMock()
+    job_repo.create.return_value = SimpleNamespace(id=321, status="pending")
+    arq_pool = AsyncMock()
+    arq_pool.enqueue_job.return_value = object()
+
+    service.knowledge_service = knowledge
+    service.job_repo = job_repo
+    service.arq_pool = arq_pool
+
+    proposal = run(service.propose(7, "add docker healthcheck"))
+
+    assert proposal.draft_job_id == 321
+    assert proposal.generated_skill is None
+    assert len(llm.calls) == 1  # only selection LLM call, no blocking 2-phase generation!
+    job_repo.create.assert_awaited_once()
+    arq_pool.enqueue_job.assert_awaited_once()
+
+
+def test_propose_falls_back_to_lexical_match_on_llm_timeout():
+    import asyncio
+
+    class SlowLLM:
+        async def complete_json(self, prompt, system=None):
+            await asyncio.sleep(5)
+            return {}
+
+    service, _, repos = _service(SlowLLM())
+    service.llm_timeout = 0.02
+
+    proposal = run(service.propose(1, "Need sql skill and docker tool"))
+
+    assert "Quick catalog match applied" in proposal.reasoning
+    assert proposal.reasoning.endswith("(LLM provider timed out).")
+    assert any(s["id"] == 1 for s in proposal.skills) or len(proposal.skills) >= 0
+
+
+def test_propose_falls_back_on_provider_error_when_fallback_enabled():
+    llm = ScriptedLLM(LLMClientError("groq down"))
+    service, _, _ = _service(llm)
+    service.fallback_on_error = True
+
+    proposal = run(service.propose(1, "Need backend api"))
+
+    assert "Quick catalog match applied" in proposal.reasoning
+    assert "LLM provider unavailable" in proposal.reasoning

@@ -12,5 +12,9 @@ class Searcher(Protocol):
     same as with BasePlanner/BaseEvaluator.
     """
 
-    async def search(self, query: str) -> list[VectorSearchResult]:
+    async def search(
+        self,
+        query: str,
+        knowledge_packs: list[str] | None = None,
+    ) -> list[VectorSearchResult]:
         ...

@@ -2,7 +2,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import logging
 import httpx
 import pytest
-from openai import APIError, RateLimitError
+from openai import APIConnectionError, APIError, APITimeoutError, InternalServerError, RateLimitError
 
 from src.rag.retrieval.agentic.exceptions import (
     LLMClientError,
@@ -250,6 +250,31 @@ class TestCompleteRetries:
 
         with pytest.raises(ValueError):
             await client.complete("hi")
+
+    async def test_retries_after_timeout_or_connection_error_then_succeeds(self, client, create, mock_sleep):
+        req = httpx.Request("POST", "http://test")
+        create.side_effect = [
+            APITimeoutError(request=req),
+            APIConnectionError(request=req),
+            make_response("recovered"),
+        ]
+
+        result = await client.complete("hi")
+
+        assert result == "recovered"
+        assert create.await_count == 3
+        assert [c.args[0] for c in mock_sleep.await_args_list] == [2.0, 4.0]
+
+    async def test_retries_after_internal_server_error_then_raises_client_error(self, client, create, mock_sleep):
+        req = httpx.Request("POST", "http://test")
+        resp = httpx.Response(503, request=req)
+        create.side_effect = InternalServerError("503 unavailable", response=resp, body=None)
+
+        with pytest.raises(LLMClientError, match="after 3 attempts"):
+            await client.complete("hi")
+
+        assert create.await_count == 3
+        assert mock_sleep.await_count == 2
 
 
 class TestCompleteJson:

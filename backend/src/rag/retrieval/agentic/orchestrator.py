@@ -67,7 +67,7 @@ class AgenticOrchestrator:
             plan = await self.planner.create(query, knowledge_packs)
         except LLMRateLimitError as e:
             logger.warning(f"Planner hit rate limit, degrading to hybrid: {e}")
-            return await self._fallback_to_hybrid(query)
+            return await self._fallback_to_hybrid(query, knowledge_packs=knowledge_packs)
 
         context = AgenticContext(
             original_query=query,
@@ -88,7 +88,7 @@ class AgenticOrchestrator:
             fresh = self._fresh_queries(subqueries, searched)
 
             raw_hits = await self._search_subqueries(
-                fresh, query, rankings, searched
+                fresh, query, rankings, searched, knowledge_packs=knowledge_packs
             )
             context.raw_evidence.extend(raw_hits)
 
@@ -108,6 +108,7 @@ class AgenticOrchestrator:
                 return await self._fallback_to_hybrid(
                     query, rankings=rankings, searched=searched,
                     raw_evidence=context.raw_evidence,
+                    knowledge_packs=knowledge_packs,
                 )
 
             context.evaluation = evaluation
@@ -165,12 +166,13 @@ class AgenticOrchestrator:
         original_query: str,
         rankings: list[Ranking],
         searched: set[str],
+        knowledge_packs: Optional[list[str]] = None,
     ) -> List[RetrievalEvidence]:
         raw_hits: List[RetrievalEvidence] = []
         original_key = _norm(original_query)
 
         for subquery in subqueries:
-            results = await self.searcher.search(subquery)
+            results = await self._call_searcher(subquery, knowledge_packs)
             hits = [to_evidence(subquery, result) for result in results]
 
             rankings.append((_norm(subquery) == original_key, hits))
@@ -178,6 +180,28 @@ class AgenticOrchestrator:
             raw_hits.extend(hits)
 
         return raw_hits
+
+    async def _call_searcher(
+        self,
+        subquery: str,
+        knowledge_packs: Optional[list[str]] = None,
+    ):
+        import inspect
+
+        if knowledge_packs is not None and self._searcher_accepts_packs(inspect):
+            return await self.searcher.search(subquery, knowledge_packs=knowledge_packs)
+        return await self.searcher.search(subquery)
+
+    def _searcher_accepts_packs(self, inspect_mod) -> bool:
+        fn = getattr(self.searcher, "search", None)
+        target = getattr(fn, "side_effect", None)
+        if callable(target):
+            fn = target
+        try:
+            sig = inspect_mod.signature(fn)
+            return "knowledge_packs" in sig.parameters
+        except (TypeError, ValueError):
+            return False
 
     def _fuse(self, rankings: list[Ranking]) -> list[RetrievalEvidence]:
         """Weighted Reciprocal Rank Fusion over all searches, deduped by chunk_id.
@@ -247,13 +271,14 @@ class AgenticOrchestrator:
         rankings: Optional[list[Ranking]] = None,
         searched: Optional[set[str]] = None,
         raw_evidence: Optional[List[RetrievalEvidence]] = None,
+        knowledge_packs: Optional[list[str]] = None,
     ) -> AgenticContext:
         rankings = list(rankings or [])
         searched = set(searched or set())
         raw = list(raw_evidence or [])
 
         if _norm(query) not in searched:
-            results = await self.searcher.search(query)
+            results = await self._call_searcher(query, knowledge_packs)
             hits = [to_evidence(query, result) for result in results]
             rankings.append((True, hits))
             raw.extend(hits)

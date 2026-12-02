@@ -1,11 +1,15 @@
 import inspect
 import logging
+import os
 
 import httpx
+from arq import cron
 from arq.connections import RedisSettings
 from qdrant_client import AsyncQdrantClient
 
 from src.config import settings
+from src.core.logging import configure_logging
+from src.core.metrics import start_metrics_http_server, stop_metrics_http_server
 from src.db.db_connection import AsyncSessionLocal, dispose_engine
 from src.dependencies import BROWSER_HEADERS
 from src.knowledge.acquisition.judge.judge_llm_client import JudgeLLMClient
@@ -20,6 +24,7 @@ from src.worker.deps import (
 )
 from src.worker.queues import INGESTION_QUEUE
 from src.worker.tasks.discovery import run_discovery_ingest
+from src.worker.tasks.maintenance import cleanup_stale_records, reconcile_qdrant_orphans
 from src.worker.tasks.skill_draft import run_skill_draft
 
 logger = logging.getLogger("arq.worker")
@@ -47,7 +52,16 @@ async def _close_if_possible(obj) -> None:
 
 
 async def startup(ctx: dict) -> None:
+    configure_logging()
     logger.info("worker_startup_begin")
+
+    metrics_port = int(os.getenv("WORKER_METRICS_PORT", "8001"))
+    if metrics_port > 0:
+        try:
+            ctx["metrics_server"] = start_metrics_http_server(metrics_port)
+            logger.info("Worker metrics server started on port %d", metrics_port)
+        except Exception:
+            logger.warning("Failed to start worker metrics server on port %d", metrics_port, exc_info=True)
 
     ctx["job_repo"] = BackgroundJobRepository()
     ctx["token_repo"] = per_call(TokenUsageEventRepository, AsyncSessionLocal)
@@ -91,6 +105,7 @@ async def startup(ctx: dict) -> None:
 
 async def shutdown(ctx: dict) -> None:
     logger.info("worker_shutdown_begin")
+    stop_metrics_http_server(ctx.get("metrics_server"))
     for key in ("http", "fetch_http"):
         client = ctx.get(key)
         if client is not None:
@@ -108,12 +123,16 @@ async def shutdown(ctx: dict) -> None:
 
 class WorkerSettings:
     functions = [run_discovery_ingest, run_skill_draft]
+    cron_jobs = [
+        cron(cleanup_stale_records, hour=3, minute=0),
+        cron(reconcile_qdrant_orphans, hour=3, minute=30),
+    ]
     queue_name = INGESTION_QUEUE
     on_startup = startup
     on_shutdown = shutdown
     redis_settings = RedisSettings.from_dsn(settings.REDIS_URL)
 
-    max_jobs = 2
+    max_jobs = 4
     job_timeout = 30 * 60
     max_tries = 1
     retry_jobs = False

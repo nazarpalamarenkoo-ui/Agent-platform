@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src.db.enums.document_type import DocumentType
 from src.db.enums.knowledge_types import KnowledgeType
@@ -18,6 +18,25 @@ class IngestWebRequest(BaseModel):
     query: str
     document_type: DocumentType
     knowledge_type: KnowledgeType
+    knowledge_pack_id: int
+
+
+class IngestLlmsTxtRequest(BaseModel):
+    url: str
+    document_type: DocumentType = DocumentType.MANUAL
+    knowledge_type: KnowledgeType = KnowledgeType.REFERENCE
+    knowledge_pack_id: int
+    follow_links: bool = True
+    max_pages: int = Field(default=30, ge=1, le=100)
+
+
+class IngestGithubRequest(BaseModel):
+    repo: str
+    branch: str = "main"
+    docs_path: str = "docs"
+    max_files: int = Field(default=50, ge=1, le=200)
+    document_type: DocumentType = DocumentType.MANUAL
+    knowledge_type: KnowledgeType = KnowledgeType.REFERENCE
     knowledge_pack_id: int
 
 
@@ -44,7 +63,14 @@ class SearchRequest(BaseModel):
     limit: int = 20
     top_n: int = 5
     k: int = 60
-    config_bundle_id: int
+    config_bundle_id: int | None = None
+    knowledge_pack_slugs: list[str] | None = None
+
+    @model_validator(mode="after")
+    def require_target(self) -> "SearchRequest":
+        if self.config_bundle_id is None and not self.knowledge_pack_slugs:
+            raise ValueError("Either config_bundle_id or knowledge_pack_slugs is required")
+        return self
 
 
 class SearchResultResponse(BaseModel):
@@ -55,7 +81,14 @@ class SearchResultResponse(BaseModel):
 
 class SearchAgenticRequest(BaseModel):
     query: str
-    config_bundle_id: int
+    config_bundle_id: int | None = None
+    knowledge_pack_slugs: list[str] | None = None
+
+    @model_validator(mode="after")
+    def require_target(self) -> "SearchAgenticRequest":
+        if self.config_bundle_id is None and not self.knowledge_pack_slugs:
+            raise ValueError("Either config_bundle_id or knowledge_pack_slugs is required")
+        return self
 
 
 class AgenticEvidenceResponse(BaseModel):

@@ -296,7 +296,14 @@ class TestGetIngestJob:
 
 
 class TestSearch:
-    async def test_member_of_bundle_gets_results(self, client, service, bundle_service, actor):
+    async def test_regular_user_is_forbidden(self, client, service, bundle_service):
+        response = await client.post("/knowledge/search", json=SEARCH_PAYLOAD)
+
+        assert response.status_code == 403
+        service.search.assert_not_awaited()
+        bundle_service.get_bundle.assert_not_awaited()
+
+    async def test_admin_gets_results_by_bundle(self, client, service, bundle_service, as_admin):
         service.search.return_value = [
             make_search_result("point-1", 0.9, text="first"),
             make_search_result("point-2", 0.5, text="second"),
@@ -309,37 +316,48 @@ class TestSearch:
             {"id": "point-1", "score": 0.9, "payload": {"text": "first"}},
             {"id": "point-2", "score": 0.5, "payload": {"text": "second"}},
         ]
-        bundle_service.get_bundle.assert_awaited_once_with(1, actor.id)
+        bundle_service.get_bundle.assert_not_awaited()
         service.search.assert_awaited_once_with(
             query="how to design an api", limit=10, top_n=5, k=60, config_bundle_id=1
         )
 
-    async def test_admin_skips_bundle_ownership_check(self, client, service, bundle_service, as_admin):
-        service.search.return_value = []
+    async def test_admin_gets_results_by_pack_slugs(self, client, service, bundle_service, as_admin):
+        service.search_by_slugs.return_value = [
+            make_search_result("point-1", 0.9, text="first"),
+        ]
 
-        response = await client.post("/knowledge/search", json=SEARCH_PAYLOAD)
+        response = await client.post(
+            "/knowledge/search",
+            json={
+                "query": "how to design an api",
+                "limit": 10,
+                "top_n": 5,
+                "k": 60,
+                "knowledge_pack_slugs": ["fastapi-docs", "postgres-docs"],
+            },
+        )
 
         assert response.status_code == 200
-        assert response.json() == []
-        bundle_service.get_bundle.assert_not_awaited()
-
-    async def test_foreign_bundle_returns_404_and_skips_search(self, client, service, bundle_service):
-        bundle_service.get_bundle.side_effect = NotFoundError("nf")
-
-        response = await client.post("/knowledge/search", json=SEARCH_PAYLOAD)
-
-        assert response.status_code == 404
-        assert response.json()["detail"] == "Config bundle not found"
+        assert response.json() == [
+            {"id": "point-1", "score": 0.9, "payload": {"text": "first"}},
+        ]
+        service.search_by_slugs.assert_awaited_once_with(
+            query="how to design an api",
+            slugs=["fastapi-docs", "postgres-docs"],
+            limit=10,
+            top_n=5,
+            k=60,
+        )
         service.search.assert_not_awaited()
 
-    async def test_missing_bundle_id_is_rejected_by_schema(self, client, service, bundle_service):
+    async def test_missing_bundle_id_and_slugs_is_rejected_by_schema(self, client, service, bundle_service, as_admin):
         response = await client.post("/knowledge/search", json={**SEARCH_PAYLOAD, "config_bundle_id": None})
 
         assert response.status_code == 422
         service.search.assert_not_awaited()
         bundle_service.get_bundle.assert_not_awaited()
 
-    async def test_value_error_returns_400(self, client, service, bundle_service):
+    async def test_value_error_returns_400(self, client, service, bundle_service, as_admin):
         service.search.side_effect = ValueError("ConfigBundle with id=1 does not exist")
 
         response = await client.post("/knowledge/search", json=SEARCH_PAYLOAD)
@@ -356,7 +374,7 @@ class TestSearch:
             {**SEARCH_PAYLOAD, "config_bundle_id": "abc"},
         ],
     )
-    async def test_rejects_invalid_payload(self, client, service, bundle_service, payload):
+    async def test_rejects_invalid_payload(self, client, service, bundle_service, as_admin, payload):
         response = await client.post("/knowledge/search", json=payload)
 
         assert response.status_code == 422
@@ -364,7 +382,13 @@ class TestSearch:
 
 
 class TestSearchAgentic:
-    async def test_maps_full_context(self, client, service, bundle_service, actor):
+    async def test_regular_user_is_forbidden(self, client, service, bundle_service):
+        response = await client.post("/knowledge/search/agentic", json=AGENTIC_PAYLOAD)
+
+        assert response.status_code == 403
+        service.search_agentic.assert_not_awaited()
+
+    async def test_maps_full_context(self, client, service, bundle_service, as_admin):
         service.search_agentic.return_value = make_agentic_context()
 
         response = await client.post("/knowledge/search/agentic", json=AGENTIC_PAYLOAD)
@@ -399,12 +423,27 @@ class TestSearchAgentic:
                 },
             }
         ]
-        bundle_service.get_bundle.assert_awaited_once_with(1, actor.id)
+        bundle_service.get_bundle.assert_not_awaited()
         service.search_agentic.assert_awaited_once_with(
             query="how to design an api", config_bundle_id=1
         )
 
-    async def test_none_context_returns_empty_response(self, client, service, bundle_service):
+    async def test_admin_can_search_agentic_by_pack_slugs(self, client, service, bundle_service, as_admin):
+        service.search_agentic_by_slugs.return_value = make_agentic_context()
+
+        response = await client.post(
+            "/knowledge/search/agentic",
+            json={"query": "how to design an api", "knowledge_pack_slugs": ["pack-a"]},
+        )
+
+        assert response.status_code == 200
+        service.search_agentic_by_slugs.assert_awaited_once_with(
+            query="how to design an api",
+            slugs=["pack-a"],
+        )
+        service.search_agentic.assert_not_awaited()
+
+    async def test_none_context_returns_empty_response(self, client, service, bundle_service, as_admin):
         service.search_agentic.return_value = None
 
         response = await client.post("/knowledge/search/agentic", json=AGENTIC_PAYLOAD)
@@ -418,7 +457,7 @@ class TestSearchAgentic:
             "degraded_to_hybrid": False,
         }
 
-    async def test_marks_degraded_when_no_iterations(self, client, service, bundle_service):
+    async def test_marks_degraded_when_no_iterations(self, client, service, bundle_service, as_admin):
         service.search_agentic.return_value = make_agentic_context(with_iterations=False)
 
         response = await client.post("/knowledge/search/agentic", json=AGENTIC_PAYLOAD)
@@ -428,23 +467,7 @@ class TestSearchAgentic:
         assert body["iterations"] == []
         assert len(body["evidence"]) == 1
 
-    async def test_admin_skips_bundle_check(self, client, service, bundle_service, as_admin):
-        service.search_agentic.return_value = None
-
-        response = await client.post("/knowledge/search/agentic", json=AGENTIC_PAYLOAD)
-
-        assert response.status_code == 200
-        bundle_service.get_bundle.assert_not_awaited()
-
-    async def test_foreign_bundle_returns_404(self, client, service, bundle_service):
-        bundle_service.get_bundle.side_effect = NotFoundError("nf")
-
-        response = await client.post("/knowledge/search/agentic", json=AGENTIC_PAYLOAD)
-
-        assert response.status_code == 404
-        service.search_agentic.assert_not_awaited()
-
-    async def test_value_error_returns_400(self, client, service, bundle_service):
+    async def test_value_error_returns_400(self, client, service, bundle_service, as_admin):
         service.search_agentic.side_effect = ValueError("boom")
 
         response = await client.post("/knowledge/search/agentic", json=AGENTIC_PAYLOAD)
@@ -462,7 +485,7 @@ class TestSearchAgentic:
             {**AGENTIC_PAYLOAD, "config_bundle_id": "abc"},
         ],
     )
-    async def test_rejects_invalid_payload(self, client, service, bundle_service, payload):
+    async def test_rejects_invalid_payload(self, client, service, bundle_service, as_admin, payload):
         response = await client.post("/knowledge/search/agentic", json=payload)
 
         assert response.status_code == 422

@@ -14,6 +14,7 @@ async def run_discovery_ingest(
     document_type: str,
     knowledge_type: str,
     knowledge_pack_id: int,
+    request_id: str | None = None,
 ) -> dict:
 
     async def work():
@@ -24,4 +25,10 @@ async def run_discovery_ingest(
             knowledge_type=KnowledgeType(knowledge_type),
         )
 
-    return await run_tracked_job(ctx["job_repo"], job_id, work)
+    return await run_tracked_job(
+        ctx["job_repo"],
+        job_id,
+        work,
+        request_id=request_id,
+        job_name="run_discovery_ingest",
+    )

@@ -3,11 +3,12 @@ from src.knowledge.ingestion.extraction.base_extractor import BaseExtractor, Ext
 from src.knowledge.documents_schema.raw_document import RawDocument
 
 @ExtractorRegistry.register('text/plain')
+@ExtractorRegistry.register('text/markdown')
 class TextExtractor(BaseExtractor):
     
     def extract(self, document: RawDocument) -> ExtractedDocument:
         
-        text = document.content.decode("utf-8")
+        text = document.content.decode("utf-8", errors="replace")
         
         return ExtractedDocument(
             text=text,

@@ -20,6 +20,7 @@ async def run_skill_draft(
     source_text: str | None = None,
     snippets: list[dict] | None = None,
     retrieval_warnings: list[str] | None = None,
+    request_id: str | None = None,
 ) -> dict:
     async def work():
         with track_token_usage() as usage:
@@ -52,4 +53,10 @@ async def run_skill_draft(
                         )
         return result.model_dump(mode="json")
 
-    return await run_tracked_job(ctx["job_repo"], job_id, work)
+    return await run_tracked_job(
+        ctx["job_repo"],
+        job_id,
+        work,
+        request_id=request_id,
+        job_name="run_skill_draft",
+    )

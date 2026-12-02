@@ -1,4 +1,6 @@
+import asyncio
 import logging
+import re
 from collections import Counter
 
 from src.catalog.draft.generator import SkillDraftGenerator
@@ -6,7 +8,7 @@ from src.catalog.draft.models import DraftSpec, Snippet
 from src.catalog.draft.sources import collect_snippets
 from src.catalog.hint.candidate_collector import CandidateCollector
 from src.catalog.hint.exceptions import HintClientError, HintParseError, HintValidationError
-from src.catalog.hint.models import CatalogCandidate, HintProposal, HintSelection
+from src.catalog.hint.models import CandidateKind, CatalogCandidate, HintProposal, HintSelection
 from src.catalog.hint.parser import parse
 from src.catalog.hint.prompts import (
     CANDIDATE_LINE_TEMPLATE,
@@ -14,9 +16,12 @@ from src.catalog.hint.prompts import (
     HINT_SYSTEM_PROMPT,
     HINT_USER_TEMPLATE,
 )
+from src.core.logging import get_request_id
+from src.db.models.background_jobs import JobType
 from src.rag.retrieval.agentic.exceptions import LLMClientError, LLMParseError, LLMRateLimitError
 from src.rag.retrieval.agentic.llm_client import LLMClient, track_token_usage
 from src.repositories.agent_profile_repo import AgentProfileRepository
+from src.repositories.background_job_repo import BackgroundJobRepository
 from src.repositories.document_repo import DocumentRepository
 from src.repositories.knowledge_pack_repo import KnowledgePackRepository
 from src.repositories.skill_repo import SkillRepository
@@ -25,12 +30,15 @@ from src.repositories.tool_repo import ToolDefinitionRepository
 from src.schemas.skill_drafts import SkillDraftResult
 from src.services.errors import ForbiddenError
 from src.services.knowledge_service import KnowledgeService
+from src.worker.queues import INGESTION_QUEUE
 
 logger = logging.getLogger(__name__)
 
 CANDIDATE_WARN_THRESHOLD = 500
 MAX_INTENT_CHARS = 2000
 TOKEN_LIMIT_EXCEEDED = "Token limit exceeded"
+DEFAULT_HINT_LLM_TIMEOUT = 15.0
+_WORD_RE = re.compile(r"[a-zA-Z0-9_\u0400-\u04FF]{2,}")
 
 
 class CatalogHintService:
@@ -47,7 +55,11 @@ class CatalogHintService:
         draft_generator: SkillDraftGenerator | None = None,
         document_repo: DocumentRepository | None = None,
         token_repo: TokenUsageEventRepository | None = None,
+        job_repo: BackgroundJobRepository | None = None,
+        arq_pool=None,
         max_retries: int = 1,
+        llm_timeout: float = DEFAULT_HINT_LLM_TIMEOUT,
+        fallback_on_error: bool = False,
     ):
         self.llm_client = llm_client
         self.candidate_collector = candidate_collector
@@ -59,9 +71,19 @@ class CatalogHintService:
         self.draft_generator = draft_generator
         self.document_repo = document_repo
         self.token_repo = token_repo
+        self.job_repo = job_repo
+        self.arq_pool = arq_pool
         self.max_retries = max_retries
+        self.llm_timeout = llm_timeout
+        self.fallback_on_error = fallback_on_error
 
-    async def propose(self, viewer_id: int, intent: str) -> HintProposal:
+    async def propose(
+        self,
+        viewer_id: int,
+        intent: str,
+        *,
+        async_skill_generation: bool = True,
+    ) -> HintProposal:
         if not intent or not intent.strip():
             raise ValueError("intent cannot be empty")
         if len(intent) > MAX_INTENT_CHARS:
@@ -81,16 +103,19 @@ class CatalogHintService:
 
         with track_token_usage() as usage:
             try:
-                selection = await self._ask_with_retry(prompt, candidates)
+                selection = await self._ask_with_retry(prompt, candidates, intent=clean_intent)
                 proposal, packs = await self._expand_with_packs(viewer_id, selection)
                 if proposal.agent_profile:
                     agent_id = proposal.agent_profile.get("id")
 
                 if packs and self.knowledge_service is not None:
-                    proposal.generated_skill = await self._generate_grounded_skill(
+                    await self._attach_grounded_skill(
+                        proposal=proposal,
+                        viewer_id=viewer_id,
                         intent=clean_intent,
                         selection=selection,
                         packs=packs,
+                        async_skill_generation=async_skill_generation,
                     )
                 return proposal
             finally:
@@ -119,19 +144,40 @@ class CatalogHintService:
             )
 
     async def _ask_with_retry(
-        self, prompt: str, candidates: list[CatalogCandidate]
+        self,
+        prompt: str,
+        candidates: list[CatalogCandidate],
+        *,
+        intent: str = "",
     ) -> HintSelection:
         last_error = "unknown error"
 
         for attempt in range(1 + self.max_retries):
             try:
-                raw = await self.llm_client.complete_json(
+                coro = self.llm_client.complete_json(
                     prompt=prompt, system=HINT_SYSTEM_PROMPT
                 )
+                raw = (
+                    await asyncio.wait_for(coro, timeout=self.llm_timeout)
+                    if self.llm_timeout and self.llm_timeout > 0
+                    else await coro
+                )
                 return parse(raw, candidates)
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "Hint LLM timed out after %.1fs; falling back to local catalog matching",
+                    self.llm_timeout,
+                )
+                return self._lexical_fallback_selection(intent, candidates, reason="LLM provider timed out")
             except LLMRateLimitError as e:
+                if self.fallback_on_error:
+                    logger.warning("Hint LLM rate-limited; falling back to local catalog matching: %s", e)
+                    return self._lexical_fallback_selection(intent, candidates, reason="LLM rate limit reached")
                 raise HintClientError(f"LLM rate limit exhausted: {e}") from e
             except LLMClientError as e:
+                if self.fallback_on_error:
+                    logger.warning("Hint LLM error; falling back to local catalog matching: %s", e)
+                    return self._lexical_fallback_selection(intent, candidates, reason="LLM provider unavailable")
                 raise HintClientError(f"LLM provider error: {e}") from e
             except (LLMParseError, HintParseError, HintValidationError) as e:
                 last_error = str(e)
@@ -144,6 +190,41 @@ class CatalogHintService:
                 continue
 
         raise HintValidationError(f"Invalid hint response after retries: {last_error}")
+
+    @staticmethod
+    def _lexical_fallback_selection(
+        intent: str,
+        candidates: list[CatalogCandidate],
+        *,
+        reason: str,
+    ) -> HintSelection:
+        """Fast deterministic keyword fallback over catalog candidates when LLM times out or fails."""
+        intent_tokens = {t.lower() for t in _WORD_RE.findall(intent or "")}
+        scored: dict[CandidateKind, list[tuple[int, CatalogCandidate]]] = {k: [] for k in CandidateKind}
+
+        if intent_tokens:
+            for c in candidates:
+                haystack = {t.lower() for t in _WORD_RE.findall(f"{c.name} {c.description}")}
+                overlap = len(intent_tokens & haystack)
+                if overlap > 0:
+                    scored[c.kind].append((overlap, c))
+
+        for kind in scored:
+            scored[kind].sort(key=lambda pair: pair[0], reverse=True)
+
+        profile_key = scored[CandidateKind.PROFILE][0][1].key if scored[CandidateKind.PROFILE] else None
+        skill_keys = [c.key for _, c in scored[CandidateKind.SKILL][:3]]
+        tool_keys = [c.key for _, c in scored[CandidateKind.TOOL][:3]]
+        pack_keys = [c.key for _, c in scored[CandidateKind.PACK][:3]]
+
+        return HintSelection(
+            profile_key=profile_key,
+            skill_keys=skill_keys,
+            tool_keys=tool_keys,
+            knowledge_pack_keys=pack_keys,
+            search_queries=[intent.strip()] if intent.strip() else [],
+            reasoning=f"Quick catalog match applied ({reason}).",
+        )
 
     def _build_prompt(self, intent: str, candidates: list[CatalogCandidate]) -> str:
         by_kind: dict[str, list[CatalogCandidate]] = {}
@@ -180,7 +261,9 @@ class CatalogHintService:
         inherited_tool_ids: set[int] = set()
 
         if selection.profile_key is not None:
-            agent = await self.agent_repo.get_active(_entity_id(selection.profile_key))
+            agent = await self.agent_repo.get_active(
+                _entity_id(selection.profile_key), viewer_id=viewer_id
+            )
             if agent is not None:
                 profile = {
                     "id": agent.id,
@@ -227,6 +310,114 @@ class CatalogHintService:
         )
         return proposal, packs
 
+    async def _attach_grounded_skill(
+        self,
+        *,
+        proposal: HintProposal,
+        viewer_id: int,
+        intent: str,
+        selection: HintSelection,
+        packs: list,
+        async_skill_generation: bool,
+    ) -> None:
+        queries = list(
+            dict.fromkeys(
+                q.strip()
+                for q in [intent, *selection.search_queries]
+                if isinstance(q, str) and q.strip()
+            )
+        )
+        snippets_raw, warnings = await collect_snippets(
+            self.knowledge_service,
+            queries,
+            packs,
+            document_repo=self.document_repo,
+        )
+        if not snippets_raw:
+            return
+
+        if async_skill_generation and self.job_repo is not None and self.arq_pool is not None:
+            enqueued_job_id = await self._enqueue_grounded_skill_job(
+                viewer_id=viewer_id,
+                intent=intent,
+                snippets_raw=snippets_raw,
+                warnings=warnings,
+            )
+            if enqueued_job_id is not None:
+                proposal.draft_job_id = enqueued_job_id
+                return
+
+        proposal.generated_skill = await self._run_sync_skill_generation(
+            intent=intent,
+            snippets_raw=snippets_raw,
+            warnings=warnings,
+        )
+
+    async def _enqueue_grounded_skill_job(
+        self,
+        *,
+        viewer_id: int,
+        intent: str,
+        snippets_raw: list[dict],
+        warnings: list[str],
+    ) -> int | None:
+        payload = {
+            "intent": intent,
+            "skill_name": None,
+            "description": None,
+            "source_text": None,
+            "snippets": snippets_raw,
+            "retrieval_warnings": warnings,
+        }
+        req_id = get_request_id()
+        if req_id and req_id != "-":
+            payload["request_id"] = req_id
+
+        try:
+            job = await self.job_repo.create(
+                job_type=JobType.SKILL_GENERATION,
+                user_id=viewer_id,
+                payload=payload,
+            )
+            enqueued = await self.arq_pool.enqueue_job(
+                "run_skill_draft",
+                job.id,
+                **payload,
+                _job_id=f"skill_draft:{job.id}",
+                _queue_name=INGESTION_QUEUE,
+            )
+            if enqueued is None:
+                await self.job_repo.mark_failed(job.id, "Duplicate arq job id")
+                return None
+            return job.id
+        except Exception as exc:
+            logger.warning("Hint async skill enqueue failed, falling back to sync: %s", exc)
+            return None
+
+    async def _run_sync_skill_generation(
+        self,
+        *,
+        intent: str,
+        snippets_raw: list[dict],
+        warnings: list[str],
+    ) -> SkillDraftResult | None:
+        snippets = tuple(Snippet.from_dict(s) for s in snippets_raw)
+        generator = self.draft_generator or SkillDraftGenerator(
+            llm_client=self.llm_client,
+            max_retries=self.max_retries,
+        )
+        try:
+            return await generator.generate(
+                DraftSpec(
+                    intent=intent,
+                    snippets=snippets,
+                    warnings=tuple(warnings),
+                )
+            )
+        except Exception as exc:
+            logger.warning("Hint skill generation failed: %s", exc)
+            return None
+
     async def _generate_grounded_skill(
         self,
         intent: str,
@@ -248,23 +439,11 @@ class CatalogHintService:
         )
         if not snippets_raw:
             return None
-
-        snippets = tuple(Snippet.from_dict(s) for s in snippets_raw)
-        generator = self.draft_generator or SkillDraftGenerator(
-            llm_client=self.llm_client,
-            max_retries=self.max_retries,
+        return await self._run_sync_skill_generation(
+            intent=intent,
+            snippets_raw=snippets_raw,
+            warnings=warnings,
         )
-        try:
-            return await generator.generate(
-                DraftSpec(
-                    intent=intent,
-                    snippets=snippets,
-                    warnings=tuple(warnings),
-                )
-            )
-        except Exception as exc:
-            logger.warning("Hint skill generation failed: %s", exc)
-            return None
 
 
 def _entity_id(key: str) -> int:

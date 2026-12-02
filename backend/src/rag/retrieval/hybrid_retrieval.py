@@ -33,7 +33,7 @@ class HybridRetrieval:
         filters: SearchFilter | None = None
     ) -> list[VectorSearchResult]:
         
-        encoded_query = self.query_encoder.encode(query)
+        encoded_query = await asyncio.to_thread(self.query_encoder.encode, query)
         
         dense_results, sparse_results = await asyncio.gather(
             self.dense_search.search(encoded_query.dense, limit, filters),
@@ -42,4 +42,4 @@ class HybridRetrieval:
 
         fused = self.rrf.fuse(dense_results, sparse_results, k)
 
-        return self.reranker.rerank(query, fused, top_n)
+        return await asyncio.to_thread(self.reranker.rerank, query, fused, top_n)

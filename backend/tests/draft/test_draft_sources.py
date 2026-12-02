@@ -240,3 +240,44 @@ def test_uses_knowledge_service_document_repo_when_not_explicitly_passed():
 
     assert snippets[0]["source"] == "guide.md"
     assert snippets[0]["document_id"] == 55
+
+
+def test_collect_snippets_agentic_mode_uses_search_agentic_by_slugs():
+    class FakeAgenticKnowledge:
+        def __init__(self):
+            self.agentic_calls = []
+
+        async def search_agentic_by_slugs(self, query, slugs):
+            self.agentic_calls.append({"query": query, "slugs": slugs})
+            return NS(
+                evidence=[
+                    NS(
+                        chunk_id="chunk-99",
+                        score=0.04,
+                        raw_score=HIGH,
+                        text="agentic docker compose guide",
+                        metadata={
+                            "knowledge_pack": "docker",
+                            "chunk_index": 3,
+                            "document_id": 77,
+                        },
+                    )
+                ]
+            )
+
+    k = FakeAgenticKnowledge()
+    doc_repo = FakeDocRepo(
+        [NS(id=77, source="https://docs.docker.com/compose/", document_type="manual")]
+    )
+
+    snippets, warnings = asyncio.run(
+        collect_snippets(k, ["how to setup docker compose"], PACKS, document_repo=doc_repo, use_agentic=True)
+    )
+
+    assert warnings == []
+    assert k.agentic_calls == [{"query": "how to setup docker compose", "slugs": ["docker", "k8s"]}]
+    assert len(snippets) == 1
+    assert snippets[0]["ref"] == "docker#3"
+    assert snippets[0]["text"] == "agentic docker compose guide"
+    assert snippets[0]["score"] == HIGH
+    assert snippets[0]["source"] == "https://docs.docker.com/compose/"

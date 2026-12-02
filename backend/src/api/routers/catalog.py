@@ -31,6 +31,12 @@ async def propose_hint(
     service: CatalogHintService = Depends(get_catalog_hint_service),
 ):
     try:
+        if not body.async_skill_generation:
+            return await service.propose(
+                viewer_id=actor.id,
+                intent=body.intent,
+                async_skill_generation=False,
+            )
         return await service.propose(viewer_id=actor.id, intent=body.intent)
     except HintError as e:
         logger.warning("Hint failed for user %s: %s", actor.id, e)

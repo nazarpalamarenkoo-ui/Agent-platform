@@ -3,6 +3,7 @@ from src.db.enums.knowledge_types import KnowledgeType
 from src.db.enums.document_type import DocumentType
 from src.knowledge.documents_schema.raw_document import RawDocument
 from src.knowledge.pipeline import IngestionPipeline
+from src.knowledge.acquisition.doc_sources import fetch_github_docs, fetch_llms_txt
 from src.knowledge.acquisition.orchestration import Orchestrator
 from src.knowledge.documents_schema.corpus_build_result import CorpusBuilderResult
 from src.repositories.document_repo import DocumentRepository
@@ -76,5 +77,43 @@ class CorpusBuilder:
         
         raw_docs = await self.orchestrator.orchestrate(query)
         return await self._process_batch(raw_docs, knowledge_pack_id, document_type, knowledge_type) # type: ignore
+
+    async def build_from_llms_txt(
+        self,
+        url: str,
+        knowledge_pack_id: int,
+        document_type: DocumentType,
+        knowledge_type: KnowledgeType,
+        *,
+        follow_links: bool = True,
+        max_pages: int = 30,
+    ) -> CorpusBuilderResult:
+        raw_docs = await fetch_llms_txt(
+            self.orchestrator.fetcher,
+            url,
+            follow_links=follow_links,
+            max_pages=max_pages,
+        )
+        return await self._process_batch(raw_docs, knowledge_pack_id, document_type, knowledge_type)
+
+    async def build_from_github(
+        self,
+        repo: str,
+        knowledge_pack_id: int,
+        document_type: DocumentType,
+        knowledge_type: KnowledgeType,
+        *,
+        branch: str = "main",
+        docs_path: str = "docs",
+        max_files: int = 50,
+    ) -> CorpusBuilderResult:
+        raw_docs = await fetch_github_docs(
+            self.orchestrator.fetcher.client,
+            repo,
+            branch=branch,
+            docs_path=docs_path,
+            max_files=max_files,
+        )
+        return await self._process_batch(raw_docs, knowledge_pack_id, document_type, knowledge_type)
     
     

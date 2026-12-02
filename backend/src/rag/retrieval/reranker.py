@@ -1,11 +1,14 @@
+import torch
 from FlagEmbedding import FlagReranker
 from src.rag.storage.base_vector_store import VectorSearchResult
 
 
 class Reranker:
 
-    def __init__(self, top_n: int = 5):
-        self.model = FlagReranker('BAAI/bge-reranker-v2-m3', use_fp16=True, device='cuda')
+    def __init__(self, top_n: int = 5, device: str | None = None):
+        resolved_device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        use_fp16 = resolved_device.startswith("cuda")
+        self.model = FlagReranker('BAAI/bge-reranker-v2-m3', use_fp16=use_fp16, device=resolved_device)
         self.top_n = top_n
 
     def rerank(

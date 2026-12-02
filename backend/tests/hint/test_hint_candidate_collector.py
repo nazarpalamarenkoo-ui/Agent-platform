@@ -18,13 +18,13 @@ class FakeViewerRepo:
 
 
 class FakeGlobalRepo:
-    """Profiles and packs are global: list_candidates() with no viewer."""
+    """Packs are global; profiles also accept optional viewer_id."""
 
     def __init__(self, rows):
         self.rows = rows
         self.calls = 0
 
-    async def list_candidates(self):
+    async def list_candidates(self, viewer_id=None):
         self.calls += 1
         return self.rows
 

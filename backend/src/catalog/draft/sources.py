@@ -32,24 +32,43 @@ _TAGS = re.compile(r"<\s*/?\s*(?:retrieved_source|user_source)\b[^>]*>", re.I)
 
 
 async def collect_snippets(
-    knowledge_service, queries: list[str], packs: list, document_repo=None
+    knowledge_service,
+    queries: list[str],
+    packs: list,
+    document_repo=None,
+    use_agentic: bool | None = None,
 ) -> tuple[list[dict], list[str]]:
     by_slug = {p.slug: p for p in packs}
     slugs = list(by_slug)
+    agentic_mode = (
+        use_agentic
+        if use_agentic is not None
+        else bool(getattr(settings, "DRAFT_USE_AGENTIC_SEARCH", False))
+    )
 
-    async def one(query: str):
-        return await asyncio.wait_for(
-            knowledge_service.search_by_slugs(
-                query=query,
-                slugs=slugs,
-                limit=HYBRID_LIMIT,
-                top_n=HYBRID_TOP_N,
-                k=HYBRID_K,
-            ),
-            SEARCH_TIMEOUT,
-        )
+    if agentic_mode and hasattr(knowledge_service, "search_agentic_by_slugs"):
+        primary_query = next((q.strip() for q in queries if q and q.strip()), "")
+        if primary_query:
+            outcomes = await asyncio.gather(
+                _run_agentic(knowledge_service, primary_query, slugs),
+                return_exceptions=True,
+            )
+        else:
+            outcomes = []
+    else:
+        async def one(query: str):
+            return await asyncio.wait_for(
+                knowledge_service.search_by_slugs(
+                    query=query,
+                    slugs=slugs,
+                    limit=HYBRID_LIMIT,
+                    top_n=HYBRID_TOP_N,
+                    k=HYBRID_K,
+                ),
+                SEARCH_TIMEOUT,
+            )
 
-    outcomes = await asyncio.gather(*(one(q) for q in queries), return_exceptions=True)
+        outcomes = await asyncio.gather(*(one(q) for q in queries), return_exceptions=True)
 
     results: list = []
     failed = 0
@@ -71,7 +90,8 @@ async def collect_snippets(
         if not text or pack is None:
             continue
         ref = f"{pack.slug}#{payload.get('chunk_index', result.id)}"
-        score = float(result.score or 0.0)
+        raw_score = getattr(result, "raw_score", None)
+        score = float((raw_score if raw_score is not None else result.score) or 0.0)
         current = best.get(ref)
         if current is None or score > current["score"]:
             entry = {
@@ -122,6 +142,33 @@ async def collect_snippets(
     if not strong:
         warnings.append(WARN_NOTHING)
     return strong, warnings
+
+
+async def _run_agentic(knowledge_service, query: str, slugs: list[str]) -> list:
+    from types import SimpleNamespace
+
+    context = await asyncio.wait_for(
+        knowledge_service.search_agentic_by_slugs(query=query, slugs=slugs),
+        SEARCH_TIMEOUT,
+    )
+    if context is None:
+        return []
+    converted = []
+    for ev in getattr(context, "evidence", []) or []:
+        metadata = dict(getattr(ev, "metadata", None) or {})
+        if getattr(ev, "text", None) and "text" not in metadata:
+            metadata["text"] = ev.text
+        raw_score = getattr(ev, "raw_score", None)
+        score = raw_score if raw_score is not None else getattr(ev, "score", 0.0)
+        converted.append(
+            SimpleNamespace(
+                id=getattr(ev, "chunk_id", ""),
+                score=score,
+                raw_score=raw_score,
+                payload=metadata,
+            )
+        )
+    return converted
 
 
 async def _enrich_document_sources(snippets: list[dict], doc_repo) -> None:

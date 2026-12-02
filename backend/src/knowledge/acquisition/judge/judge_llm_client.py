@@ -90,3 +90,12 @@ class JudgeLLMClient:
         except json.JSONDecodeError as e:
             logger.error("Unable to parse JSON from the model: %s", raw[:200])
             raise JudgeParseError("Invalid JSON in the model response") from e
+
+    async def aclose(self) -> None:
+        import inspect
+
+        close_fn = getattr(self.client, "aclose", None) or getattr(self.client, "close", None)
+        if close_fn is not None:
+            res = close_fn()
+            if inspect.isawaitable(res):
+                await res

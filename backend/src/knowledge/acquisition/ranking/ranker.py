@@ -6,14 +6,33 @@ DOMAIN_SCORES = {
     'arxiv.org': 0.35,
     'acm.org': 0.35,
     'ieee.org': 0.35,
+    'readthedocs.io': 0.35,
+    'developer.mozilla.org': 0.35,
+    'docs.python.org': 0.35,
+    'docs.docker.com': 0.35,
+    'kubernetes.io': 0.35,
+    'fastapi.tiangolo.com': 0.35,
+    'postgresql.org': 0.35,
+    'docs.sqlalchemy.org': 0.35,
+    'qdrant.tech': 0.35,
+    'react.dev': 0.35,
+    'typescriptlang.org': 0.35,
+    'raw.githubusercontent.com': 0.35,
+    'devdocs.io': 0.32,
+    'ietf.org': 0.32,
+    'w3.org': 0.32,
     'microsoft.com': 0.30,
     'google.com': 0.30,
+    'wikipedia.org': 0.28,
     'github.com': 0.25,
     'medium.com': 0.05,
-    'dou.ua': 0.03
+    'dou.ua': 0.03,
+    'quora.com': 0.01,
+    'pinterest.com': 0.01,
 }
 FORMAT_SCORES = {
     'application/pdf': 0.40,
+    'text/markdown': 0.38,
     'text/html': 0.35,
     'text/plain': 0.25
 }
@@ -35,7 +54,15 @@ class Ranker:
         self.default_format_score = default_format_score
         
     def _domain_score(self, result: DiscoveryResult) -> float:
-        return self.domain_scores.get(result.domain, self.default_domain_score)
+        domain = (result.domain or "").lower().strip(".")
+        if domain in self.domain_scores:
+            return self.domain_scores[domain]
+        for known, score in self.domain_scores.items():
+            if domain.endswith(f".{known}"):
+                return score
+        if domain.startswith("docs.") or ".docs." in domain:
+            return 0.30
+        return self.default_domain_score
 
     def _format_score(self, result: DiscoveryResult) -> float:
         return self.format_scores.get(result.mime_type, self.default_format_score)

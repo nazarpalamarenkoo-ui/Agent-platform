@@ -51,7 +51,7 @@ async def build_corpus_builder(
         embedder=embedding,
     )
 
-    fetcher = Fetcher(client=fetch_http)
+    fetcher = Fetcher(client=fetch_http, per_domain_delay=1.0)
     searxng = SearXNG(base_url=settings.SEARXNG_URL, client=http)
     discovery = Discovery(
         search_engine=searxng,

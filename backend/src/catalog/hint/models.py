@@ -55,4 +55,5 @@ class HintProposal(BaseModel):
     knowledge_packs: list[dict] = Field(default_factory=list)
     gaps: list[CatalogGap] = Field(default_factory=list)
     generated_skill: SkillDraftResult | None = None
+    draft_job_id: int | None = None
     reasoning: str = ""

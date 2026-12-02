@@ -28,11 +28,21 @@ class HybridSearchAdapter:
         self.k = k
         self.filters = filters
 
-    async def search(self, query: str) -> list[VectorSearchResult]:
+    async def search(
+        self,
+        query: str,
+        knowledge_packs: list[str] | None = None,
+    ) -> list[VectorSearchResult]:
+        filters = self.filters
+        if knowledge_packs is not None:
+            if filters is None:
+                filters = SearchFilter(knowledge_packs=list(knowledge_packs))
+            else:
+                filters = filters.model_copy(update={"knowledge_packs": list(knowledge_packs)})
         return await self.hybrid_retrieval.retrieve(
             query=query,
             limit=self.limit,
             top_n=self.top_n,
             k=self.k,
-            filters=self.filters,
+            filters=filters,
         )
