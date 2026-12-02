@@ -1,6 +1,7 @@
 // src/pages/ProfilePage.tsx
 import { useEffect, useRef, useState, type FormEvent } from "react"
 import { Link } from "react-router"
+import { ConfirmDialog } from "@/components/ConfirmDialog"
 import { Notice } from "@/components/Notice"
 import { PageContainer } from "@/components/PageContainer"
 import { PageHeader } from "@/components/PageHeader"
@@ -96,6 +97,7 @@ function DeviceAccessSection({ userId, bundles }: DeviceAccessSectionProps) {
   const [deviceName, setDeviceName] = useState("workstation")
   const [bundleId, setBundleId] = useState<string>("")
   const [freshToken, setFreshToken] = useState<string | null>(null)
+  const [deviceToRevoke, setDeviceToRevoke] = useState<DeviceRead | null>(null)
   const [revealedIds, setRevealedIds] = useState<Set<number>>(new Set())
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
 
@@ -297,11 +299,7 @@ function DeviceAccessSection({ userId, bundles }: DeviceAccessSectionProps) {
                         variant="ghost"
                         size="sm"
                         disabled={revoke.isPending}
-                        onClick={() => {
-                          if (window.confirm(`Revoke device token "${dev.name}"?`)) {
-                            revoke.mutate(dev.id)
-                          }
-                        }}
+                        onClick={() => setDeviceToRevoke(dev)}
                       >
                         Revoke
                       </Button>
@@ -319,6 +317,24 @@ function DeviceAccessSection({ userId, bundles }: DeviceAccessSectionProps) {
           </ul>
         )}
       </div>
+
+      <ConfirmDialog
+        open={deviceToRevoke !== null}
+        title="Revoke device token"
+        description={
+          deviceToRevoke
+            ? `Revoke device token "${deviceToRevoke.name}"? Any local runtime using this token will lose access immediately.`
+            : ""
+        }
+        confirmLabel="Revoke"
+        destructive
+        pending={revoke.isPending}
+        onConfirm={() => {
+          if (!deviceToRevoke) return
+          revoke.mutate(deviceToRevoke.id, { onSettled: () => setDeviceToRevoke(null) })
+        }}
+        onCancel={() => setDeviceToRevoke(null)}
+      />
     </Section>
   )
 }
