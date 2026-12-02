@@ -45,7 +45,7 @@ class TestListProfiles:
         result = await service.list_profiles(USER, limit=5, offset=10)
 
         assert result == [obj(1)]
-        agent_repo.list_active.assert_awaited_once_with(limit=5, offset=10)
+        agent_repo.list_active.assert_awaited_once_with(limit=5, offset=10, viewer_id=USER.id)
 
     async def test_include_archived_requires_admin(self, service, agent_repo):
         with pytest.raises(ForbiddenError):
@@ -93,7 +93,7 @@ class TestGetProfile:
 class TestCreateProfile:
     async def test_requires_admin(self, service, agent_repo):
         with pytest.raises(ForbiddenError):
-            await service.create_profile(USER, "n", "d")
+            await service.create_profile(USER, "n", "d", is_global=True)
 
         agent_repo.create.assert_not_awaited()
 
@@ -123,7 +123,9 @@ class TestCreateProfile:
 
         await service.create_profile(ADMIN, "n", "d", is_neutral=True)
 
-        agent_repo.create.assert_awaited_once_with(agent_name="n", description="d", is_neutral=True)
+        agent_repo.create.assert_awaited_once_with(
+            agent_name="n", description="d", is_neutral=True, owner_id=None
+        )
 
     async def test_creates_profile_with_skills_and_tools(
         self, service, agent_repo, skill_repo, tool_repo
@@ -141,7 +143,9 @@ class TestCreateProfile:
         skill_repo.get_global_active_many.assert_awaited_once_with([1, 2])
         assert agent_repo.add_skill.await_count == 2
         agent_repo.add_tool.assert_awaited_once_with(profile, t)
-        agent_repo.create.assert_awaited_once_with(agent_name="n", description="d", is_neutral=False)
+        agent_repo.create.assert_awaited_once_with(
+            agent_name="n", description="d", is_neutral=False, owner_id=None
+        )
 
     async def test_no_lookups_for_empty_lists(self, service, agent_repo, skill_repo, tool_repo):
         agent_repo.admin_get_by_id.return_value = obj(1)

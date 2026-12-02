@@ -1,14 +1,17 @@
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from src.repositories.base_repo import BaseRepository
 
 from src.db.models.agent_profiles import AgentProfile
+from src.db.models.config_bundle_agents import ConfigBundleAgent
+from src.db.models.config_bundles import ConfigBundle
 from src.db.models.skills import Skill
+from src.db.models.token_usage_events import TokenUsageEvent
 from src.db.models.tools_definition import ToolDefinition
 
 
@@ -29,11 +32,25 @@ class AgentProfileRepository(BaseRepository[AgentProfile]):
             selectinload(AgentProfile.tools),
         )
 
-    async def list_active(self, limit: int = 100, offset: int = 0) -> list[AgentProfile]:
+    @staticmethod
+    def _visible_filter(viewer_id: int | None):
+        if viewer_id is None:
+            return AgentProfile.owner_id.is_(None)
+        return or_(AgentProfile.owner_id.is_(None), AgentProfile.owner_id == viewer_id)
+
+    async def list_active(
+        self,
+        limit: int = 100,
+        offset: int = 0,
+        viewer_id: int | None = None,
+    ) -> list[AgentProfile]:
         result = await self.session.execute(
             self._with_content(
                 select(AgentProfile)
-                .where(AgentProfile.archived_at.is_(None))
+                .where(
+                    AgentProfile.archived_at.is_(None),
+                    self._visible_filter(viewer_id),
+                )
                 .order_by(AgentProfile.agent_name, AgentProfile.id)
                 .limit(limit)
                 .offset(offset)
@@ -41,26 +58,45 @@ class AgentProfileRepository(BaseRepository[AgentProfile]):
         )
         return list(result.scalars().all())
 
-    async def get_active(self, agent_id: int) -> Optional[AgentProfile]:
+    async def get_active(
+        self,
+        agent_id: int,
+        viewer_id: int | None = None,
+    ) -> Optional[AgentProfile]:
         result = await self.session.execute(
             self._with_content(
                 select(AgentProfile).where(
                     AgentProfile.id == agent_id,
                     AgentProfile.archived_at.is_(None),
+                    self._visible_filter(viewer_id),
                 )
             )
         )
         return result.scalar_one_or_none()
 
-    async def list_candidates(self):
+    async def list_candidates(self, viewer_id: int | None = None):
         result = await self.session.execute(
             select(
                 AgentProfile.id, AgentProfile.agent_name, AgentProfile.description
             )
-            .where(AgentProfile.archived_at.is_(None))
+            .where(
+                AgentProfile.archived_at.is_(None),
+                self._visible_filter(viewer_id),
+            )
             .order_by(AgentProfile.id)
         )
         return list(result.all())
+
+    async def has_references(self, agent_id: int) -> bool:
+        for model, col in (
+            (ConfigBundle, ConfigBundle.agent_id),
+            (ConfigBundleAgent, ConfigBundleAgent.agent_id),
+            (TokenUsageEvent, TokenUsageEvent.agent_id),
+        ):
+            res = await self.session.execute(select(model).where(col == agent_id).limit(1))
+            if res.scalar_one_or_none() is not None:
+                return True
+        return False
 
     async def get_neutral(self) -> Optional[AgentProfile]:
         result = await self.session.execute(

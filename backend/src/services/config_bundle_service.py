@@ -54,7 +54,7 @@ class ConfigBundleService:
 
         profiles = []
         for aid in target_agent_ids:
-            prof = await self.agent_profile_repo.get_active(aid)
+            prof = await self.agent_profile_repo.get_active(aid, viewer_id=user_id)
             if prof is None:
                 raise NotFoundError("Agent profile not found")
             profiles.append(prof)
@@ -213,7 +213,7 @@ class ConfigBundleService:
 
         new_profiles = []
         for aid in _unique(agent_ids):
-            prof = await self.agent_profile_repo.get_active(aid)
+            prof = await self.agent_profile_repo.get_active(aid, viewer_id=user_id)
             if prof is None:
                 raise NotFoundError(UNAVAILABLE)
             new_profiles.append(prof)

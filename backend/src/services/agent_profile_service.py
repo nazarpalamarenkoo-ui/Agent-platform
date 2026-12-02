@@ -37,10 +37,12 @@ class AgentProfileService:
             return await self.agent_repo.admin_list(
                 limit=limit, offset=offset, include_archived=True
             )
-        return await self.agent_repo.list_active(limit=limit, offset=offset)
+        return await self.agent_repo.list_active(
+            limit=limit, offset=offset, viewer_id=actor.id
+        )
 
     async def get_profile(self, actor: User, agent_id: int) -> AgentProfile:
-        profile = await self.agent_repo.get_active(agent_id)
+        profile = await self.agent_repo.get_active(agent_id, viewer_id=actor.id)
         if profile is None and actor.is_admin:
             profile = await self.agent_repo.admin_get_by_id(agent_id)
         if profile is None:
@@ -55,8 +57,11 @@ class AgentProfileService:
         skill_ids: Sequence[int] | None = None,
         tool_ids: Sequence[int] | None = None,
         is_neutral: bool = False,
+        is_global: bool | None = None,
     ) -> AgentProfile:
-        require_admin(actor)
+        make_global = bool(is_global) if is_global is not None else actor.is_admin
+        if make_global or is_neutral:
+            require_admin(actor)
 
         clean_name = (name or "").strip()
         if not clean_name:
@@ -68,13 +73,19 @@ class AgentProfileService:
         if is_neutral and await self.agent_repo.get_neutral() is not None:
             raise ConflictError("A neutral profile already exists")
 
-        skills = await self._resolve_skills(skill_ids)
-        tools = await self._resolve_tools(tool_ids)
+        owner_id = None if make_global else actor.id
+        if make_global:
+            skills = await self._resolve_skills(skill_ids)
+            tools = await self._resolve_tools(tool_ids)
+        else:
+            skills = await self._resolve_visible_skills(actor.id, skill_ids)
+            tools = await self._resolve_visible_tools(actor.id, tool_ids)
 
         profile = await self.agent_repo.create(
             agent_name=clean_name,
             description=description,
             is_neutral=is_neutral,
+            owner_id=owner_id,
         )
         profile = await self._get(profile.id)
 
@@ -138,6 +149,17 @@ class AgentProfileService:
         await self.agent_repo.restore(profile)
         return await self._get(agent_id)
 
+    async def delete_profile(self, actor: User, agent_id: int) -> None:
+        profile = await self._get(agent_id)
+        if not actor.is_admin and profile.owner_id != actor.id:
+            raise NotFoundError("Agent profile not found")
+        if profile.is_neutral:
+            raise ConflictError("The neutral profile cannot be deleted")
+        if await self.agent_repo.has_references(profile.id):
+            await self.agent_repo.archive(profile)
+        else:
+            await self.agent_repo.delete(profile)
+
     async def _get(self, agent_id: int) -> AgentProfile:
         profile = await self.agent_repo.admin_get_by_id(agent_id)
         if profile is None:
@@ -158,6 +180,28 @@ class AgentProfileService:
         if not ids:
             return []
         found = await self.tool_repo.get_global_active_many(ids)
+        if len(found) != len(ids):
+            raise NotFoundError(UNAVAILABLE)
+        return found
+
+    async def _resolve_visible_skills(
+        self, viewer_id: int, skill_ids: Sequence[int] | None
+    ) -> list[Skill]:
+        ids = list(dict.fromkeys(skill_ids or []))
+        if not ids:
+            return []
+        found = await self.skill_repo.get_visible_many(ids, viewer_id)
+        if len(found) != len(ids):
+            raise NotFoundError(UNAVAILABLE)
+        return found
+
+    async def _resolve_visible_tools(
+        self, viewer_id: int, tool_ids: Sequence[int] | None
+    ) -> list[ToolDefinition]:
+        ids = list(dict.fromkeys(tool_ids or []))
+        if not ids:
+            return []
+        found = await self.tool_repo.get_visible_many(ids, viewer_id)
         if len(found) != len(ids):
             raise NotFoundError(UNAVAILABLE)
         return found

@@ -54,7 +54,8 @@ class User(Base):
     )
     token_limit: Mapped[int] = mapped_column(
         Integer,
-        default=100_000,
+        default=500_000,
+        server_default="500000",
         nullable=False
     )
     tokens_used: Mapped[int] = mapped_column(

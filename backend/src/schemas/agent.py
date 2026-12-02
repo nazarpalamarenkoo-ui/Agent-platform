@@ -29,6 +29,7 @@ class AgentCreate(BaseModel):
     description: str
     skill_ids: list[int]
     tool_ids: list[int]
+    is_global: bool | None = None
     
 class SkillRead(BaseModel):
     
@@ -49,6 +50,8 @@ class AgentRead(BaseModel):
     id: int
     agent_name: str
     description: str
+    owner_id: int | None = None
+    is_neutral: bool = False
     skills: list[SkillRead]
     tools: list[ToolRead]
     model_config = {"from_attributes": True}

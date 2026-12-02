@@ -43,7 +43,7 @@ class TestCreateProfile:
 
     async def test_forbidden_for_regular_user(self, service, sample_user):
         with pytest.raises(ForbiddenError):
-            await service.create_profile(sample_user, "n", "d")
+            await service.create_profile(sample_user, "n", "d", is_global=True)
 
     async def test_raises_for_empty_name(self, service, admin):
         with pytest.raises(ValueError, match="Profile name must not be empty"):

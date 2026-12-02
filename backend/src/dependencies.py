@@ -87,6 +87,7 @@ from src.services.skill_service import SkillService
 from src.services.tool_service import ToolService
 
 _qdrant_client: AsyncQdrantClient | None = None
+_vector_store: QdrantVectorSearch | None = None
 _embedding: Embedding | None = None
 _reranker: Reranker | None = None
 _http_client: httpx.AsyncClient | None = None
@@ -180,6 +181,66 @@ async def get_fetch_http_client() -> httpx.AsyncClient:
     return _fetch_http_client
 
 
+async def warmup_singletons(preload_ml_models: bool = True) -> None:
+    """Initialize global singleton clients and optionally preload ML models (Embedding & Reranker)."""
+    await get_qdrant_client()
+    await get_http_client()
+    await get_fetch_http_client()
+    await get_llm_client()
+    await get_judge_llm_client()
+    if preload_ml_models:
+        await get_embedding()
+        await get_reranker()
+
+
+async def close_singletons() -> None:
+    """Gracefully close all initialized global singleton clients and reset their references."""
+    global _qdrant_client, _vector_store, _http_client, _fetch_http_client, _llm_client, _judge_llm_client, _embedding, _reranker
+    import inspect
+    import logging
+
+    log = logging.getLogger(__name__)
+
+    async def _safe_close(name: str, obj) -> None:
+        if obj is None:
+            return
+        cls = type(obj)
+        closer = None
+        if hasattr(cls, "aclose") or "aclose" in getattr(obj, "__dict__", {}):
+            closer = getattr(obj, "aclose", None)
+        elif hasattr(cls, "close") or "close" in getattr(obj, "__dict__", {}):
+            closer = getattr(obj, "close", None)
+        else:
+            closer = getattr(obj, "aclose", None) or getattr(obj, "close", None)
+        if closer is None:
+            return
+        try:
+            res = closer()
+            if inspect.isawaitable(res):
+                await res
+        except Exception:
+            log.exception("Failed to close singleton %s", name)
+
+    await _safe_close("http_client", _http_client)
+    _http_client = None
+
+    await _safe_close("fetch_http_client", _fetch_http_client)
+    _fetch_http_client = None
+
+    await _safe_close("llm_client", _llm_client)
+    _llm_client = None
+
+    await _safe_close("judge_llm_client", _judge_llm_client)
+    _judge_llm_client = None
+
+    await _safe_close("qdrant_client", _qdrant_client)
+    _qdrant_client = None
+    _vector_store = None
+
+    _embedding = None
+    _reranker = None
+
+
 async def get_user_repo(
     session: AsyncSession = Depends(get_db)
 ) -> UserRepository:
@@ -267,7 +328,10 @@ async def get_discovered_document_repo(
 async def get_vector_store(
     client: AsyncQdrantClient = Depends(get_qdrant_client),
 ) -> QdrantVectorSearch:
-    return await QdrantVectorSearch.create(client, settings.QDRANT_COLLECTION)
+    global _vector_store
+    if _vector_store is None or _vector_store.client is not client:
+        _vector_store = await QdrantVectorSearch.create(client, settings.QDRANT_COLLECTION)
+    return _vector_store
 
 
 async def get_hybrid_retrieval(
@@ -354,7 +418,7 @@ async def get_searxng(
 async def get_fetcher(
     http_client: httpx.AsyncClient = Depends(get_fetch_http_client),
 ) -> Fetcher:
-    return Fetcher(client=http_client)
+    return Fetcher(client=http_client, per_domain_delay=1.0)
 
 
 async def get_query_builder() -> QueryBuilder:
@@ -463,16 +527,19 @@ async def get_knowledge_service(
 
 
 async def get_candidate_collector(
+    request: Request,
     skill_repo: SkillRepository = Depends(get_skill_repo),
     tool_repo: ToolDefinitionRepository = Depends(get_tool_repo),
     pack_repo: KnowledgePackRepository = Depends(get_pack_repo),
     agent_repo: AgentProfileRepository = Depends(get_agent_repo),
 ) -> CandidateCollector:
+    redis = getattr(request.app.state, "arq_pool", None)
     return CandidateCollector(
         skill_repo=skill_repo,
         tool_repo=tool_repo,
         pack_repo=pack_repo,
         agent_repo=agent_repo,
+        redis=redis,
     )
 
 
@@ -483,6 +550,7 @@ async def get_skill_draft_generator(
 
 
 async def get_catalog_hint_service(
+    request: Request,
     llm_client: LLMClient = Depends(get_llm_client),
     candidate_collector: CandidateCollector = Depends(get_candidate_collector),
     skill_repo: SkillRepository = Depends(get_skill_repo),
@@ -493,7 +561,9 @@ async def get_catalog_hint_service(
     draft_generator: SkillDraftGenerator = Depends(get_skill_draft_generator),
     document_repo: DocumentRepository = Depends(get_document_repo),
     token_repo: TokenUsageEventRepository = Depends(get_token_repo),
+    job_repo: BackgroundJobRepository = Depends(get_background_job_repo),
 ) -> CatalogHintService:
+    arq_pool = getattr(request.app.state, "arq_pool", None)
     return CatalogHintService(
         llm_client=llm_client,
         candidate_collector=candidate_collector,
@@ -505,6 +575,10 @@ async def get_catalog_hint_service(
         draft_generator=draft_generator,
         document_repo=document_repo,
         token_repo=token_repo,
+        job_repo=job_repo,
+        arq_pool=arq_pool,
+        llm_timeout=float(getattr(settings, "HINT_LLM_TIMEOUT", 15.0)),
+        fallback_on_error=True,
     )
 
 

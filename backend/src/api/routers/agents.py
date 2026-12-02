@@ -37,7 +37,6 @@ async def get_agents(
     "",
     response_model=AgentRead,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_admin)],
 )
 async def create_agent(
     body: AgentCreate,
@@ -46,7 +45,12 @@ async def create_agent(
 ) -> AgentRead:
     try:
         agent = await service.create_profile(
-            actor, body.name, body.description, body.skill_ids, body.tool_ids
+            actor,
+            body.name,
+            body.description,
+            body.skill_ids,
+            body.tool_ids,
+            is_global=body.is_global,
         )
         return AgentRead.model_validate(agent)
     except ValueError as e:
@@ -134,5 +138,20 @@ async def restore_agent(
     try:
         agent = await service.restore_profile(actor, agent_id)
         return AgentRead.model_validate(agent)
+    except ValueError as e:
+        raise to_http(e)
+
+
+@router.delete(
+    "/{agent_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_agent(
+    agent_id: int,
+    actor: User = Depends(get_current_user),
+    service: AgentProfileService = Depends(get_agent_profile_service),
+) -> None:
+    try:
+        await service.delete_profile(actor, agent_id)
     except ValueError as e:
         raise to_http(e)
