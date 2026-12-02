@@ -2,6 +2,7 @@ import { useCallback, useSyncExternalStore } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { authApi, usersApi } from "@/api"
 import { clearSession, getToken, setToken, subscribe } from "@/auth/session"
+import { clearAllDraftStorage } from "@/lib/skillDraft"
 import type { SignInArgs } from "@/types/Index"
 
 export const ME_QUERY_KEY = ["me"] as const
@@ -36,7 +37,9 @@ export function useAuth() {
   )
 
   const logout = useCallback(() => {
+    void authApi.logout().catch(() => {})
     clearSession()
+    clearAllDraftStorage()
     queryClient.clear()
   }, [queryClient])
 

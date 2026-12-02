@@ -4,10 +4,14 @@ import { mySkillsApi } from "@/api"
 import { catalogKeys } from "@/hooks/useCatalog"
 import { isApiError } from "@/lib/http"
 import {
+  clearStoredDraftEdits,
+  clearStoredInlineDraft,
   clearStoredJob,
   draftErrorMessage,
   pollDelay as defaultPollDelay,
+  readStoredInlineDraft,
   readStoredJob,
+  storeInlineDraft,
   storeJob,
 } from "@/lib/skillDraft"
 import type {
@@ -47,6 +51,7 @@ export function useSkillDraft({
 }: UseSkillDraftOptions = {}) {
   const queryClient = useQueryClient()
   const [jobId, setJobId] = useState<number | null>(readStoredJob)
+  const [inlineDraft, setInlineDraft] = useState<SkillDraftResult | null>(readStoredInlineDraft)
   const [saved, setSaved] = useState<{ skill: MySkillRead | null } | null>(null)
 
   const refreshSkills = () => {
@@ -96,10 +101,40 @@ export function useSkillDraft({
   })
 
   const confirm = useMutation({
-    mutationFn: ({ id, body }: { id: number; body: SkillDraftConfirm }) =>
-      mySkillsApi.confirmDraft(id, body),
+    mutationFn: ({
+      id,
+      inline,
+      body,
+    }: {
+      id: number | null
+      inline: SkillDraftResult | null
+      body: SkillDraftConfirm
+    }) => {
+      if (id !== null) {
+        return mySkillsApi.confirmDraft(id, body)
+      }
+      if (inline !== null) {
+        const inferredDomains = Array.from(
+          new Set(
+            (inline.used_packs ?? [])
+              .map((p) => p.domain_id)
+              .filter((d): d is number => typeof d === "number"),
+          ),
+        )
+        return mySkillsApi.create({
+          skill_name: body.skill_name ?? inline.skill_name,
+          description: body.description ?? inline.description,
+          content: body.content ?? inline.content,
+          domain_ids: body.domain_ids ?? inferredDomains,
+        })
+      }
+      throw new Error("No draft available to save")
+    },
     onSuccess: (skill) => {
       clearStoredJob()
+      clearStoredInlineDraft()
+      clearStoredDraftEdits()
+      setInlineDraft(null)
       setSaved({ skill })
       refreshSkills()
       onSaved?.(skill)
@@ -107,6 +142,9 @@ export function useSkillDraft({
     onError: (error) => {
       if (isApiError(error) && error.status === 409) {
         clearStoredJob()
+        clearStoredInlineDraft()
+        clearStoredDraftEdits()
+        setInlineDraft(null)
         setSaved({ skill: null })
         refreshSkills()
       }
@@ -118,11 +156,42 @@ export function useSkillDraft({
 
   const discard = useCallback(() => {
     clearStoredJob()
+    clearStoredInlineDraft()
+    clearStoredDraftEdits()
     setJobId(null)
+    setInlineDraft(null)
     setSaved(null)
     resetRequest()
     resetConfirm()
   }, [resetRequest, resetConfirm])
+
+  const loadInlineDraft = useCallback(
+    (draftResult: SkillDraftResult) => {
+      clearStoredJob()
+      clearStoredDraftEdits()
+      storeInlineDraft(draftResult)
+      setJobId(null)
+      setSaved(null)
+      resetRequest()
+      resetConfirm()
+      setInlineDraft(draftResult)
+    },
+    [resetRequest, resetConfirm],
+  )
+
+  const attachJob = useCallback(
+    (nextJobId: number) => {
+      clearStoredInlineDraft()
+      clearStoredDraftEdits()
+      setInlineDraft(null)
+      setSaved(null)
+      resetRequest()
+      resetConfirm()
+      storeJob(nextJobId)
+      setJobId(nextJobId)
+    },
+    [resetRequest, resetConfirm],
+  )
 
   const requestDraft = useCallback(
     (args: RequestDraftArgs) => {
@@ -134,13 +203,18 @@ export function useSkillDraft({
 
   const save = useCallback(
     (body: SkillDraftConfirm) => {
-      if (jobId !== null) confirm.mutate({ id: jobId, body })
+      if (jobId !== null || inlineDraft !== null) {
+        confirm.mutate({ id: jobId, inline: inlineDraft, body })
+      }
     },
-    [jobId, confirm],
+    [jobId, inlineDraft, confirm],
   )
 
   const phase = ((): DraftPhase => {
     if (saved) return { name: "saved", skill: saved.skill }
+    if (inlineDraft !== null && jobId === null && !request.isPending) {
+      return { name: "ready", jobId: 0, draft: inlineDraft }
+    }
     if (jobId === null) return request.isPending ? { name: "requesting" } : { name: "idle" }
     if (status.isError) return { name: "error", message: draftErrorMessage(status.error) }
 
@@ -163,6 +237,8 @@ export function useSkillDraft({
   return {
     phase,
     requestDraft,
+    loadInlineDraft,
+    attachJob,
     requestError: request.isError ? draftErrorMessage(request.error) : null,
     save,
     isSaving: confirm.isPending,
