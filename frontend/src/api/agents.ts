@@ -22,4 +22,5 @@ export const agentsApi = {
     http.put<AgentRead>(`/agents/${id}`, body),
   archive: (id: number) => http.post<AgentRead>(`/agents/${id}/archive`),
   restore: (id: number) => http.post<AgentRead>(`/agents/${id}/restore`),
+  delete: (id: number) => http.delete<void>(`/agents/${id}`),
 }

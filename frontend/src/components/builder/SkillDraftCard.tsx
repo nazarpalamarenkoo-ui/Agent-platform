@@ -1,28 +1,35 @@
-import { useId, useState, type FormEvent } from "react"
+import { useEffect, useId, useState, type FormEvent } from "react"
 import { Chip, ChipGroup } from "@/components/Chip"
 import { FormField } from "@/components/FormField"
 import { Notice } from "@/components/Notice"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import type { SkillDraftApi } from "@/hooks/useSkillDraft"
+import { readStoredDraftEdits, storeDraftEdits } from "@/lib/skillDraft"
 import type { SkillDraftResult } from "@/types/Index"
 
 const areaClass =
   "w-full rounded-md border border-hairline/30 bg-transparent p-3 font-mono text-xs leading-relaxed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 
 interface ReadyFormProps {
+  jobId: number
   result: SkillDraftResult
   draft: SkillDraftApi
 }
 
-function ReadyForm({ result, draft }: ReadyFormProps) {
+function ReadyForm({ jobId, result, draft }: ReadyFormProps) {
   const contentId = useId()
+  const stored = readStoredDraftEdits(jobId)
   const [name, setName] = useState(
-    result.skill_name ?? (result as unknown as { name?: string }).name ?? "",
+    stored?.name ?? result.skill_name ?? (result as unknown as { name?: string }).name ?? "",
   )
-  const [description, setDescription] = useState(result.description ?? "")
-  const [content, setContent] = useState(result.content ?? "")
+  const [description, setDescription] = useState(stored?.description ?? result.description ?? "")
+  const [content, setContent] = useState(stored?.content ?? result.content ?? "")
   const [reading, setReading] = useState(false)
+
+  useEffect(() => {
+    storeDraftEdits({ jobId, name, description, content })
+  }, [jobId, name, description, content])
 
   const canSave =
     name.trim() !== "" && description.trim() !== "" && content.trim() !== "" && !draft.isSaving
@@ -181,7 +188,7 @@ export function SkillDraftCard({ draft }: { draft: SkillDraftApi }) {
       ) : null}
 
       {phase.name === "ready" ? (
-        <ReadyForm key={phase.jobId} result={phase.draft} draft={draft} />
+        <ReadyForm key={phase.jobId} jobId={phase.jobId} result={phase.draft} draft={draft} />
       ) : null}
 
       {phase.name === "saved" ? (

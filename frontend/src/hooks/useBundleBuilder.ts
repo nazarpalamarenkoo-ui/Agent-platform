@@ -147,6 +147,14 @@ export function useUpdateAgent() {
   })
 }
 
+export function useDeleteAgent() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (id: number) => agentsApi.delete(id),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: catalogKeys.agents }),
+  })
+}
+
 export function useCreateSkill() {
   const queryClient = useQueryClient()
   return useMutation({

@@ -2,15 +2,18 @@ import { useState, type FormEvent } from "react"
 import { Chip } from "@/components/Chip"
 import { Notice } from "@/components/Notice"
 import { Button } from "@/components/ui/button"
+import { ToolFields } from "@/components/builder/CreateForms"
 import { SkillDraftCard } from "@/components/builder/SkillDraftCard"
 import { useCatalogHint } from "@/hooks/useBundleBuilder"
 import { useSkillDraft } from "@/hooks/useSkillDraft"
 import { getErrorMessage, isApiError } from "@/lib/http"
+import { readStoredHint, storeHint } from "@/lib/skillDraft"
 import type { HintGap, HintResponse, MySkillRead } from "@/types/Index"
 
 interface HintPanelProps {
   onApply: (hint: HintResponse) => void
   onSkillSaved: (skill: MySkillRead) => void
+  onToolSaved?: (toolId: number) => void
   configBundleId?: number | null
 }
 
@@ -18,11 +21,20 @@ const areaClass =
   "mt-2 w-full rounded-md border border-hairline/30 bg-transparent p-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 
 
-export function HintPanel({ onApply, onSkillSaved, configBundleId = null }: HintPanelProps) {
-  const [intent, setIntent] = useState("")
+export function HintPanel({
+  onApply,
+  onSkillSaved,
+  onToolSaved,
+  configBundleId = null,
+}: HintPanelProps) {
+  const storedHint = readStoredHint()
+  const [intent, setIntent] = useState(storedHint?.intent ?? "")
+  const [hintResult, setHintResult] = useState<HintResponse | null>(storedHint?.data ?? null)
   const [sourceText, setSourceText] = useState("")
   const [directIntent, setDirectIntent] = useState("")
   const [directSource, setDirectSource] = useState("")
+  const [openToolGap, setOpenToolGap] = useState<string | null>(null)
+  const [addedToolGaps, setAddedToolGaps] = useState<Set<string>>(() => new Set())
   const hint = useCatalogHint()
   const draft = useSkillDraft({ configBundleId, onSaved: onSkillSaved })
 
@@ -34,14 +46,29 @@ export function HintPanel({ onApply, onSkillSaved, configBundleId = null }: Hint
         ? getErrorMessage(error)
         : null
 
-  const gaps: HintGap[] = hint.isSuccess ? (hint.data.gaps ?? []) : []
-  const hintedPackIds: number[] = hint.isSuccess
-    ? hint.data.knowledge_packs.map((p) => p.id)
+  const activeHint = hint.data ?? hintResult
+  const gaps: HintGap[] = activeHint ? (activeHint.gaps ?? []) : []
+  const hintedPackIds: number[] = activeHint
+    ? activeHint.knowledge_packs.map((p) => p.id)
     : []
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    hint.mutate(intent.trim(), { onSuccess: onApply })
+    const trimmed = intent.trim()
+    hint.mutate(trimmed, {
+      onSuccess: (data) => {
+        setHintResult(data)
+        setOpenToolGap(null)
+        setAddedToolGaps(new Set())
+        storeHint({ intent: trimmed, data })
+        onApply(data)
+        if (data.draft_job_id) {
+          draft.attachJob(data.draft_job_id)
+        } else if (data.generated_skill) {
+          draft.loadInlineDraft(data.generated_skill)
+        }
+      },
+    })
   }
 
   function onDirectSubmit(event: FormEvent<HTMLFormElement>) {
@@ -86,12 +113,12 @@ export function HintPanel({ onApply, onSkillSaved, configBundleId = null }: Hint
         </div>
       ) : null}
 
-      {hint.isSuccess ? (
+      {activeHint ? (
         <p className="mt-4 text-sm">
-          {hint.data.reasoning || "Suggestion applied."}{" "}
+          {activeHint.reasoning || "Suggestion applied."}{" "}
           <span className="text-muted-foreground">
-            ({hint.data.skills.length} skills, {hint.data.tools.length} tools,{" "}
-            {hint.data.knowledge_packs.length} packs)
+            ({activeHint.skills.length} skills, {activeHint.tools.length} tools,{" "}
+            {activeHint.knowledge_packs.length} packs)
           </span>
         </p>
       ) : null}
@@ -123,43 +150,75 @@ export function HintPanel({ onApply, onSkillSaved, configBundleId = null }: Hint
           </details>
 
           <ul className="mt-4 divide-y divide-hairline/15 border-y border-hairline/15">
-            {gaps.map((gap) => (
-              <li
-                key={`${gap.kind}:${gap.name}`}
-                className="flex flex-wrap items-start justify-between gap-4 py-3"
-              >
-                <div className="min-w-0 flex-1">
-                  <p className="flex items-center gap-2">
-                    <Chip>{gap.kind}</Chip>
-                    <span className="font-medium">{gap.name}</span>
-                  </p>
-                  <p className="mt-1 text-sm text-muted-foreground">{gap.description}</p>
-                  {gap.reason ? (
-                    <p className="mt-1 text-xs text-muted-foreground">Why: {gap.reason}</p>
-                  ) : null}
-                </div>
+            {gaps.map((gap) => {
+              const gapKey = `${gap.kind}:${gap.name}`
+              const isToolFormOpen = gap.kind === "tool" && openToolGap === gapKey
+              const isToolAdded = gap.kind === "tool" && addedToolGaps.has(gapKey)
 
-                {gap.kind === "skill" ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    aria-label={`Create draft: ${gap.name}`}
-                    disabled={draft.busy}
-                    onClick={() =>
-                      draft.requestDraft({
-                        intent: `${gap.name}: ${gap.description}`,
-                        sourceText,
-                        knowledgePackIds: hintedPackIds,
-                      })
-                    }
-                  >
-                    Create draft
-                  </Button>
-                ) : (
-                  <p className="text-xs text-muted-foreground">Needs an admin to add it.</p>
-                )}
-              </li>
-            ))}
+              return (
+                <li key={gapKey} className="py-3">
+                  <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div className="min-w-0 flex-1">
+                      <p className="flex items-center gap-2">
+                        <Chip>{gap.kind}</Chip>
+                        <span className="font-medium">{gap.name}</span>
+                      </p>
+                      <p className="mt-1 text-sm text-muted-foreground">{gap.description}</p>
+                      {gap.reason ? (
+                        <p className="mt-1 text-xs text-muted-foreground">Why: {gap.reason}</p>
+                      ) : null}
+                    </div>
+
+                    {gap.kind === "skill" ? (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        aria-label={`Create draft: ${gap.name}`}
+                        disabled={draft.busy}
+                        onClick={() =>
+                          draft.requestDraft({
+                            intent: `${gap.name}: ${gap.description}`,
+                            sourceText,
+                            knowledgePackIds: hintedPackIds,
+                          })
+                        }
+                      >
+                        Create draft
+                      </Button>
+                    ) : gap.kind === "tool" ? (
+                      isToolAdded ? (
+                        <span className="font-mono text-xs text-muted-foreground">Added</span>
+                      ) : (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          aria-label={`Add tool: ${gap.name}`}
+                          onClick={() => setOpenToolGap(isToolFormOpen ? null : gapKey)}
+                        >
+                          {isToolFormOpen ? "Cancel" : "Add tool"}
+                        </Button>
+                      )
+                    ) : (
+                      <p className="text-xs text-muted-foreground">Needs an admin to add it.</p>
+                    )}
+                  </div>
+
+                  {isToolFormOpen ? (
+                    <div className="mt-3 rounded-lg border border-hairline/30 p-4">
+                      <ToolFields
+                        initialName={gap.name}
+                        initialDescription={gap.description}
+                        onCreated={(toolId) => {
+                          onToolSaved?.(toolId)
+                          setAddedToolGaps((prev) => new Set(prev).add(gapKey))
+                        }}
+                        close={() => setOpenToolGap(null)}
+                      />
+                    </div>
+                  ) : null}
+                </li>
+              )
+            })}
           </ul>
         </div>
       ) : null}

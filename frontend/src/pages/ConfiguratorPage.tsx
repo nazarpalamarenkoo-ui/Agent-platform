@@ -1,4 +1,5 @@
 import { useState } from "react"
+import { ConfirmDialog } from "@/components/ConfirmDialog"
 import { Notice } from "@/components/Notice"
 import { AgentPicker } from "@/components/builder/AgentPicker"
 import { NewAgentForm, NewSkillForm, NewToolForm } from "@/components/builder/CreateForms"
@@ -11,6 +12,7 @@ import { useAuth } from "@/auth/useAuth"
 import {
   selectionOf,
   useCreateBundle,
+  useDeleteAgent,
   useSaveBundleChanges,
   useUpdateAgent,
 } from "@/hooks/useBundleBuilder"
@@ -18,7 +20,7 @@ import { useDeleteBundle } from "@/hooks/useBundles"
 import { useAgents, usePacks, useSkills, useTools } from "@/hooks/useCatalog"
 import { fieldErrorsOf } from "@/lib/forms"
 import { getErrorMessage } from "@/lib/http"
-import type { ConfigBundleRead, HintResponse } from "@/types/Index"
+import type { AgentRead, ConfigBundleRead, HintResponse } from "@/types/Index"
 
 const unique = (ids: number[]) => [...new Set(ids)]
 const toggle = (ids: number[], id: number) =>
@@ -27,7 +29,7 @@ const badgesOf = (...parts: (string | false | undefined)[]): string[] =>
   parts.filter((part): part is string => Boolean(part))
 
 export function ConfiguratorPage() {
-  const { isAdmin } = useAuth()
+  const { user, isAdmin } = useAuth()
   const agents = useAgents()
   const skills = useSkills()
   const tools = useTools()
@@ -40,10 +42,14 @@ export function ConfiguratorPage() {
   const [name, setName] = useState("")
   const [description, setDescription] = useState("")
   const [editing, setEditing] = useState<ConfigBundleRead | null>(null)
+  const [bundleToDelete, setBundleToDelete] = useState<ConfigBundleRead | null>(null)
+  const [agentToDelete, setAgentToDelete] = useState<AgentRead | null>(null)
+  const [confirmOverwriteProfile, setConfirmOverwriteProfile] = useState(false)
 
   const create = useCreateBundle()
   const save = useSaveBundleChanges()
   const updateAgent = useUpdateAgent()
+  const deleteAgent = useDeleteAgent()
   const remove = useDeleteBundle()
 
   const selectedAgents = (agents.data ?? []).filter((a) => agentIds.includes(a.id))
@@ -139,20 +145,54 @@ export function ConfiguratorPage() {
   }
 
   function deleteBundle(bundle: ConfigBundleRead) {
-    if (!window.confirm(`Delete bundle "${bundle.name}"?`)) return
-    remove.mutate(bundle.id, {
+    setBundleToDelete(bundle)
+  }
+
+  function confirmDeleteBundle() {
+    if (!bundleToDelete) return
+    const target = bundleToDelete
+    remove.mutate(target.id, {
       onSuccess: () => {
-        if (editing?.id === bundle.id) reset()
+        if (editing?.id === target.id) reset()
+        setBundleToDelete(null)
+      },
+      onError: () => {
+        setBundleToDelete(null)
       },
     })
   }
 
   function saveToProfile() {
     if (!primaryAgent || agentIds.length !== 1) return
-    const ok = window.confirm(
-      `Overwrite skills and tools of the profile "${primaryAgent.agent_name}" with the current selection? This affects everyone who uses this profile.`,
+    setConfirmOverwriteProfile(true)
+  }
+
+  function confirmSaveToProfile() {
+    if (!primaryAgent || agentIds.length !== 1) return
+    updateAgent.mutate(
+      { id: primaryAgent.id, body: { skill_ids: skillIds, tool_ids: toolIds } },
+      { onSettled: () => setConfirmOverwriteProfile(false) },
     )
-    if (ok) updateAgent.mutate({ id: primaryAgent.id, body: { skill_ids: skillIds, tool_ids: toolIds } })
+  }
+
+  function canDeleteAgent(agent: AgentRead): boolean {
+    if (agent.is_neutral) return false
+    if (isAdmin) return true
+    return user?.id !== undefined && agent.owner_id === user.id
+  }
+
+  function confirmDeleteAgent() {
+    if (!agentToDelete) return
+    const target = agentToDelete
+    deleteAgent.mutate(target.id, {
+      onSuccess: () => {
+        setAgentIds((prev) => prev.filter((id) => id !== target.id))
+        setAgentToDelete(null)
+      },
+      onError: () => {
+        setAgentToDelete(null)
+      },
+    })
   }
 
   const adminExtra =
@@ -176,22 +216,23 @@ export function ConfiguratorPage() {
     ) : null
 
   return (
-    <div className="mx-auto max-w-5xl px-6 py-12">
-      <header className="mb-10">
+    <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+      <header className="mb-7">
         <p className="font-mono text-xs uppercase tracking-[0.2em] text-muted-foreground">
           Configurator
         </p>
-        <h1 className="mt-3 font-serif text-5xl">Build an agent bundle</h1>
-        <p className="mt-3 text-muted-foreground">
+        <h1 className="mt-2 font-serif text-3xl sm:text-4xl">Build an agent bundle</h1>
+        <p className="mt-2 text-sm text-muted-foreground sm:text-base">
           Pick one or multiple agent profiles, add skills, tools and knowledge, or let the assistant suggest a setup.
         </p>
       </header>
 
-      <div className="grid gap-10 lg:grid-cols-[1fr_20rem]">
-        <div className="space-y-10">
+      <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_22rem]">
+        <div className="min-w-0 space-y-8">
           <HintPanel
             onApply={applyHint}
             onSkillSaved={(skill) => setSkillIds((prev) => unique([...prev, skill.id]))}
+            onToolSaved={(toolId) => setToolIds((prev) => unique([...prev, toolId]))}
             configBundleId={editing?.id ?? null}
           />
 
@@ -199,6 +240,10 @@ export function ConfiguratorPage() {
             agents={agents.data ?? []}
             selectedIds={agentIds}
             onToggle={toggleAgent}
+            onDelete={setAgentToDelete}
+            canDelete={canDeleteAgent}
+            deleting={deleteAgent.isPending}
+            deleteError={deleteAgent.error}
             loading={agents.isPending}
             error={agents.error}
             action={
@@ -236,7 +281,10 @@ export function ConfiguratorPage() {
               id: t.id,
               title: t.tool_name,
               description: t.description,
-              badges: badgesOf(baseTools.has(t.id) && "in profile"),
+              badges: badgesOf(
+                t.visibility === "private" && "private",
+                baseTools.has(t.id) && "in profile",
+              ),
             }))}
             selected={toolIds}
             onToggle={(id) => setToolIds((prev) => toggle(prev, id))}
@@ -296,6 +344,50 @@ export function ConfiguratorPage() {
           onDelete={deleteBundle}
         />
       </div>
+
+      <ConfirmDialog
+        open={bundleToDelete !== null}
+        title="Delete bundle"
+        description={
+          bundleToDelete
+            ? `Are you sure you want to permanently delete "${bundleToDelete.name}"? This action cannot be undone.`
+            : ""
+        }
+        confirmLabel="Delete"
+        destructive
+        pending={remove.isPending}
+        onConfirm={confirmDeleteBundle}
+        onCancel={() => setBundleToDelete(null)}
+      />
+
+      <ConfirmDialog
+        open={confirmOverwriteProfile && primaryAgent !== null}
+        title="Update agent profile"
+        description={
+          primaryAgent
+            ? `Overwrite skills and tools of "${primaryAgent.agent_name}" with the current selection? This affects everyone who uses this profile.`
+            : ""
+        }
+        confirmLabel="Overwrite profile"
+        pending={updateAgent.isPending}
+        onConfirm={confirmSaveToProfile}
+        onCancel={() => setConfirmOverwriteProfile(false)}
+      />
+
+      <ConfirmDialog
+        open={agentToDelete !== null}
+        title="Delete agent profile"
+        description={
+          agentToDelete
+            ? `Are you sure you want to delete agent profile "${agentToDelete.agent_name}"?`
+            : ""
+        }
+        confirmLabel="Delete"
+        destructive
+        pending={deleteAgent.isPending}
+        onConfirm={confirmDeleteAgent}
+        onCancel={() => setAgentToDelete(null)}
+      />
     </div>
   )
 }

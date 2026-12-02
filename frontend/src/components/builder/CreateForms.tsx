@@ -5,7 +5,6 @@ import { Button } from "@/components/ui/button"
 import { useAuth } from "@/auth/useAuth"
 import {
   useCreateAgent,
-  useCreateCustomAgent,
   useCreateMySkill,
   useCreateMyTool,
   useCreateSkill,
@@ -128,17 +127,31 @@ export function NewToolForm({ onCreated }: { onCreated: (id: number) => void }) 
   )
 }
 
-function ToolFields({ onCreated, close }: { onCreated: (id: number) => void; close: () => void }) {
+export interface ToolFieldsProps {
+  onCreated: (id: number) => void
+  close: () => void
+  initialName?: string
+  initialDescription?: string
+}
+
+export function ToolFields({
+  onCreated,
+  close,
+  initialName = "",
+  initialDescription = "",
+}: ToolFieldsProps) {
   const { isAdmin } = useAuth()
-  const [toolName, setToolName] = useState("")
-  const [description, setDescription] = useState("")
+  const [toolName, setToolName] = useState(initialName)
+  const [description, setDescription] = useState(initialDescription)
   const [url, setUrl] = useState("")
   const [authType, setAuthType] = useState<ToolAuthType>("none")
   const [authDescription, setAuthDescription] = useState("")
+  const [isGlobal, setIsGlobal] = useState(isAdmin)
   const [warnings, setWarnings] = useState<string[]>([])
   const adminCreate = useCreateTool()
   const myCreate = useCreateMyTool()
-  const active = isAdmin ? adminCreate : myCreate
+  const useAdminEndpoint = isAdmin && isGlobal
+  const active = useAdminEndpoint ? adminCreate : myCreate
   const errors = fieldErrorsOf(active.error)
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
@@ -150,7 +163,7 @@ function ToolFields({ onCreated, close }: { onCreated: (id: number) => void; clo
       auth_type: authType,
       auth_description: authDescription.trim() || null,
     }
-    if (isAdmin) {
+    if (useAdminEndpoint) {
       adminCreate.mutate(body, {
         onSuccess: (tool) => {
           onCreated(tool.id)
@@ -184,11 +197,33 @@ function ToolFields({ onCreated, close }: { onCreated: (id: number) => void; clo
 
   return (
     <form onSubmit={onSubmit} className="space-y-4">
-      {!isAdmin ? (
+      {isAdmin ? (
+        <div className="flex items-center gap-3 text-xs">
+          <span className="text-muted-foreground">Visibility:</span>
+          <label className="flex cursor-pointer items-center gap-1.5">
+            <input
+              type="radio"
+              name="tool-visibility"
+              checked={isGlobal}
+              onChange={() => setIsGlobal(true)}
+            />
+            Global (catalog)
+          </label>
+          <label className="flex cursor-pointer items-center gap-1.5">
+            <input
+              type="radio"
+              name="tool-visibility"
+              checked={!isGlobal}
+              onChange={() => setIsGlobal(false)}
+            />
+            Private (only me)
+          </label>
+        </div>
+      ) : (
         <p className="text-sm text-muted-foreground">
           The tool will be private: only you can see and use it.
         </p>
-      ) : null}
+      )}
       {active.isError && Object.keys(errors).length === 0 ? (
         <Notice tone="error">{getErrorMessage(active.error)}</Notice>
       ) : null}
@@ -213,6 +248,7 @@ function ToolFields({ onCreated, close }: { onCreated: (id: number) => void; clo
         type="url"
         required
         maxLength={2048}
+        placeholder="https://mcp.example.com/sse"
         value={url}
         onChange={(event) => setUrl(event.target.value)}
         error={errors.url}
@@ -242,9 +278,14 @@ function ToolFields({ onCreated, close }: { onCreated: (id: number) => void; clo
           error={errors.auth_description}
         />
       ) : null}
-      <Button type="submit" disabled={active.isPending}>
-        {active.isPending ? "Creating…" : "Create tool"}
-      </Button>
+      <div className="flex items-center gap-2">
+        <Button type="submit" disabled={active.isPending}>
+          {active.isPending ? "Creating…" : "Create tool"}
+        </Button>
+        <Button type="button" variant="ghost" size="sm" onClick={close} disabled={active.isPending}>
+          Cancel
+        </Button>
+      </div>
     </form>
   )
 }
@@ -268,55 +309,70 @@ export function NewAgentForm(props: NewAgentFormProps) {
 function AgentFields({
   skillIds,
   toolIds,
-  packIds,
   onCreated,
   close,
 }: NewAgentFormProps & { close: () => void }) {
   const { isAdmin } = useAuth()
   const [name, setName] = useState("")
   const [description, setDescription] = useState("")
-  const adminCreate = useCreateAgent()
-  const customCreate = useCreateCustomAgent()
-  const active = isAdmin ? adminCreate : customCreate
-  const errors = fieldErrorsOf(active.error)
+  const [isGlobal, setIsGlobal] = useState(false)
+  const createAgent = useCreateAgent()
+  const errors = fieldErrorsOf(createAgent.error)
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const base = {
-      name: name.trim(),
-      description: description.trim(),
-      skill_ids: skillIds,
-      tool_ids: toolIds,
-    }
-    if (isAdmin) {
-      adminCreate.mutate(base, {
+    createAgent.mutate(
+      {
+        name: name.trim(),
+        description: description.trim(),
+        skill_ids: skillIds,
+        tool_ids: toolIds,
+        is_global: isAdmin ? isGlobal : false,
+      },
+      {
         onSuccess: (agent) => {
           onCreated(agent.id)
           close()
         },
-      })
-    } else {
-      customCreate.mutate(
-        { ...base, knowledge_pack_ids: packIds },
-        {
-          onSuccess: (bundle) => {
-            onCreated(bundle.agent_id)
-            close()
-          },
-        },
-      )
-    }
+      },
+    )
   }
 
   return (
     <form onSubmit={onSubmit} className="space-y-4">
       <p className="text-sm text-muted-foreground">
         The profile is created with the {skillIds.length} skills and {toolIds.length} tools
-        currently selected below
-        {isAdmin ? "." : `, plus ${packIds.length} knowledge packs. A bundle with the same name is created for you as well.`}
+        currently selected below.
       </p>
-      {active.isError && Object.keys(errors).length === 0 ? (
-        <Notice tone="error">{getErrorMessage(active.error)}</Notice>
+      {isAdmin ? (
+        <div className="flex items-center gap-3 text-xs">
+          <span className="text-muted-foreground">Visibility:</span>
+          <label className="flex cursor-pointer items-center gap-1.5">
+            <input
+              type="radio"
+              name="agent-visibility"
+              checked={!isGlobal}
+              onChange={() => setIsGlobal(false)}
+            />
+            Private (only me)
+          </label>
+          <label className="flex cursor-pointer items-center gap-1.5">
+            <input
+              type="radio"
+              name="agent-visibility"
+              checked={isGlobal}
+              onChange={() => setIsGlobal(true)}
+            />
+            Global (catalog)
+          </label>
+        </div>
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          The profile will be private: only you can see and use it.
+        </p>
+      )}
+      {createAgent.isError && Object.keys(errors).length === 0 ? (
+        <Notice tone="error">{getErrorMessage(createAgent.error)}</Notice>
       ) : null}
       <FormField
         label="Profile name"
@@ -328,14 +384,14 @@ function AgentFields({
       />
       <FormField
         label="Description"
-        required={isAdmin}
+        required
         maxLength={255}
         value={description}
         onChange={(event) => setDescription(event.target.value)}
         error={errors.description}
       />
-      <Button type="submit" disabled={active.isPending}>
-        {active.isPending ? "Creating…" : "Create profile"}
+      <Button type="submit" disabled={createAgent.isPending}>
+        {createAgent.isPending ? "Creating…" : "Create profile"}
       </Button>
     </form>
   )

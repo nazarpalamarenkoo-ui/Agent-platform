@@ -147,7 +147,7 @@ export function MyBundles({ agents, activeId, deleting, onEdit, onDelete }: MyBu
       ) : query.data.length === 0 ? (
         <p className="text-muted-foreground">You have no bundles yet. Create the first one above.</p>
       ) : (
-        <ul className="grid gap-4 sm:grid-cols-2">
+        <ul className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {query.data.map((bundle) => (
             <BundleRow
               key={bundle.id}
