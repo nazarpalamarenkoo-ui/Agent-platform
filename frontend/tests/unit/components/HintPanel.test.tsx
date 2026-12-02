@@ -83,15 +83,95 @@ describe('HintPanel: "Not in the catalog" section', () => {
     expect(screen.queryByText("Not in the catalog")).not.toBeInTheDocument()
   })
 
-  it("shows a button for skill gaps and admin text for tool and pack gaps", async () => {
+  it("shows draft button for skill gaps, add button for tool gaps, and admin text for pack gaps", async () => {
     const { user } = renderPanel()
 
     await askHint(user)
 
     expect(screen.getByText("Not in the catalog")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Create draft: Docker review" })).toBeEnabled()
-    expect(screen.queryByRole("button", { name: /Create draft: Grafana/ })).not.toBeInTheDocument()
-    expect(screen.getAllByText("Needs an admin to add it.")).toHaveLength(2)
+    expect(screen.getByRole("button", { name: "Add tool: Grafana" })).toBeEnabled()
+    expect(screen.getAllByText("Needs an admin to add it.")).toHaveLength(1)
+  })
+
+  it("lets any user add a custom tool directly from a tool gap", async () => {
+    const toolBodies: unknown[] = []
+    server.use(
+      mock.post(`${BASE}/my/tools`, async ({ request }) => {
+        toolBodies.push(await request.json())
+        return HttpResponse.json(
+          {
+            tool: {
+              id: 55,
+              tool_name: "Grafana",
+              description: "Dashboards",
+              url: "https://grafana.example.com/mcp",
+              auth_type: "none",
+              auth_description: null,
+              archived_at: null,
+              created_at: "2026-10-12T10:00:00Z",
+              updated_at: "2026-10-12T10:00:00Z",
+            },
+            warnings: [],
+          },
+          { status: 201 },
+        )
+      }),
+    )
+    const onToolSaved = vi.fn()
+    const { user } = renderPanel({ onToolSaved })
+
+    await askHint(user)
+    await user.click(screen.getByRole("button", { name: "Add tool: Grafana" }))
+
+    expect(screen.getByLabelText("Tool name")).toHaveValue("Grafana")
+    expect(screen.getByLabelText("Description")).toHaveValue("Dashboards")
+
+    await user.type(screen.getByLabelText("URL"), "https://grafana.example.com/mcp")
+    await user.click(screen.getByRole("button", { name: "Create tool" }))
+
+    expect(await screen.findByText("Added")).toBeInTheDocument()
+    expect(onToolSaved).toHaveBeenCalledWith(55)
+    expect(toolBodies).toEqual([
+      {
+        tool_name: "Grafana",
+        description: "Dashboards",
+        url: "https://grafana.example.com/mcp",
+        auth_type: "none",
+        auth_description: null,
+      },
+    ])
+  })
+
+  it("preserves generated inline skill draft and hint gaps across unmount/remount (tab switches)", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    })
+    const onApply = vi.fn()
+    const onSkillSaved = vi.fn()
+    const user = userEvent.setup()
+
+    const { unmount } = render(
+      <QueryClientProvider client={client}>
+        <HintPanel onApply={onApply} onSkillSaved={onSkillSaved} />
+      </QueryClientProvider>,
+    )
+
+    await askHint(user, { ...hint, generated_skill: draftResult })
+    expect(await screen.findByRole("region", { name: "Skill draft" })).toBeInTheDocument()
+
+    // Simulate switching away to another tab/page and coming back
+    unmount()
+
+    render(
+      <QueryClientProvider client={client}>
+        <HintPanel onApply={onApply} onSkillSaved={onSkillSaved} />
+      </QueryClientProvider>,
+    )
+
+    expect(screen.getByText("Not in the catalog")).toBeInTheDocument()
+    const card = screen.getByRole("region", { name: "Skill draft" })
+    expect(within(card).getByLabelText("Skill name")).toHaveValue("Docker review")
   })
 })
 
@@ -202,5 +282,71 @@ describe("HintPanel: skill draft", () => {
 
     expect(within(card).getByLabelText("Draft content")).toHaveTextContent("Check base images.")
     expect(within(card).queryByRole("textbox", { name: "Content" })).not.toBeInTheDocument()
+  })
+
+  it("renders compile-time generated_skill from hint response and saves it directly", async () => {
+    let createdBody: unknown = null
+    server.use(
+      mock.post(`${BASE}/catalog/hint`, () =>
+        HttpResponse.json({
+          ...hint,
+          generated_skill: {
+            ...draftResult,
+            grounded: true,
+            sources: ["docker-pack (https://docs.docker.com/compose/)"],
+            used_packs: [{ id: 10, slug: "docker-pack", name: "Docker Pack", domain_id: 5 }],
+          },
+        }),
+      ),
+      mock.post(`${BASE}/my/skills`, async ({ request }) => {
+        createdBody = await request.json()
+        return HttpResponse.json(savedSkill)
+      }),
+    )
+
+    const { user, onSkillSaved } = renderPanel()
+    await user.type(screen.getByRole("textbox", { name: "What should the agent do?" }), "docker compose")
+    await user.click(screen.getByRole("button", { name: "Suggest a setup" }))
+
+    const card = await screen.findByRole("region", { name: "Skill draft" })
+    expect(within(card).getByText("Grounded in knowledge")).toBeInTheDocument()
+    expect(within(card).getByText("docker-pack (https://docs.docker.com/compose/)")).toBeInTheDocument()
+
+    await user.click(within(card).getByRole("button", { name: "Save as my skill" }))
+
+    await screen.findByText(/Saved "Docker review v2"/)
+    expect(createdBody).toEqual({
+      skill_name: "Docker review",
+      description: "Reviews Docker setups",
+      content: "# Docker\nCheck base images.",
+      domain_ids: [5],
+    })
+    expect(onSkillSaved).toHaveBeenCalledWith(savedSkill)
+  })
+
+  it("attaches async draft_job_id from hint response and polls until ready", async () => {
+    server.use(
+      mock.post(`${BASE}/catalog/hint`, () =>
+        HttpResponse.json({
+          ...hint,
+          draft_job_id: 901,
+        }),
+      ),
+      mock.get(`${BASE}/my/skills/drafts/901`, () =>
+        HttpResponse.json({
+          job_id: 901,
+          status: "done",
+          error: null,
+          draft: { ...draftResult, grounded: true },
+        }),
+      ),
+    )
+
+    const { user } = renderPanel()
+    await user.type(screen.getByRole("textbox", { name: "What should the agent do?" }), "docker async")
+    await user.click(screen.getByRole("button", { name: "Suggest a setup" }))
+
+    const card = await screen.findByRole("region", { name: "Skill draft" })
+    expect(await within(card).findByText("Grounded in knowledge")).toBeInTheDocument()
   })
 })

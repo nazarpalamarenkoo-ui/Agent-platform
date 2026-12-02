@@ -146,4 +146,27 @@ describe("http client", () => {
 
     await expect(http.get("/down")).rejects.toMatchObject({ name: "ApiError", status: 0 })
   })
+
+  it("silently refreshes access token on 401 and retries the original request", async () => {
+    setToken("expired-jwt")
+    let attempts = 0
+    server.use(
+      mock.post(`${BASE}/auth/refresh`, () =>
+        HttpResponse.json({ access_token: "fresh-jwt", token_type: "bearer" }),
+      ),
+      mock.get(`${BASE}/protected`, ({ request }) => {
+        attempts += 1
+        if (request.headers.get("authorization") === "Bearer fresh-jwt") {
+          return HttpResponse.json({ ok: true })
+        }
+        return HttpResponse.json({ detail: "Expired" }, { status: 401 })
+      }),
+    )
+
+    const data = await http.get<{ ok: boolean }>("/protected")
+
+    expect(data).toEqual({ ok: true })
+    expect(attempts).toBe(2)
+    expect(getToken()).toBe("fresh-jwt")
+  })
 })

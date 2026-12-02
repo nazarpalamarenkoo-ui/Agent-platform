@@ -242,6 +242,7 @@ export interface ToolRead {
   auth_type: ToolAuthType;
   auth_description: string | null;
   tool_selected_freq: number;
+  visibility?: "private" | "global";
 }
 
 export interface ToolSummary {
@@ -305,6 +306,7 @@ export interface AgentCreate {
   description: string;
   skill_ids: number[];
   tool_ids: number[];
+  is_global?: boolean;
 }
 
 export interface AgentUpdate {
@@ -318,6 +320,8 @@ export interface AgentRead {
   id: number;
   agent_name: string;
   description: string;
+  owner_id?: number | null;
+  is_neutral?: boolean;
   skills: SkillSummary[];
   tools: ToolSummary[];
 }
@@ -582,6 +586,7 @@ export interface HintResponse {
   reasoning: string;
   gaps?: HintGap[];
   generated_skill?: SkillDraftResult | null;
+  draft_job_id?: number | null;
 }
 
 export interface NotificationRead {
