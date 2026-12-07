@@ -10,6 +10,7 @@ from qdrant_client import AsyncQdrantClient
 from src.config import settings
 from src.core.logging import configure_logging
 from src.core.metrics import start_metrics_http_server, stop_metrics_http_server
+from src.core.tracing import configure_tracing
 from src.db.db_connection import AsyncSessionLocal, dispose_engine
 from src.dependencies import BROWSER_HEADERS
 from src.knowledge.acquisition.judge.judge_llm_client import JudgeLLMClient
@@ -53,6 +54,7 @@ async def _close_if_possible(obj) -> None:
 
 async def startup(ctx: dict) -> None:
     configure_logging()
+    configure_tracing("platform-worker")
     logger.info("worker_startup_begin")
 
     metrics_port = int(os.getenv("WORKER_METRICS_PORT", "8001"))

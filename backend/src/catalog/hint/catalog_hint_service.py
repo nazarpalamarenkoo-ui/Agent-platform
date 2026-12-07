@@ -13,10 +13,13 @@ from src.catalog.hint.parser import parse
 from src.catalog.hint.prompts import (
     CANDIDATE_LINE_TEMPLATE,
     CANDIDATE_SECTION_TEMPLATE,
+    HINT_PROMPT_SPEC,
     HINT_SYSTEM_PROMPT,
     HINT_USER_TEMPLATE,
 )
 from src.core.logging import get_request_id
+from src.core.metrics import metrics_registry
+from src.core.tracing import inject_trace_context
 from src.db.models.background_jobs import JobType
 from src.rag.retrieval.agentic.exceptions import LLMClientError, LLMParseError, LLMRateLimitError
 from src.rag.retrieval.agentic.llm_client import LLMClient, track_token_usage
@@ -154,6 +157,11 @@ class CatalogHintService:
 
         for attempt in range(1 + self.max_retries):
             try:
+                metrics_registry.observe_prompt_use(
+                    prompt_name=HINT_PROMPT_SPEC.name,
+                    prompt_version=HINT_PROMPT_SPEC.version,
+                    prompt_sha256=HINT_PROMPT_SPEC.sha256,
+                )
                 coro = self.llm_client.complete_json(
                     prompt=prompt, system=HINT_SYSTEM_PROMPT
                 )
@@ -164,22 +172,30 @@ class CatalogHintService:
                 )
                 return parse(raw, candidates)
             except asyncio.TimeoutError:
+                metrics_registry.observe_llm_fallback(operation="catalog_hint", reason="timeout")
                 logger.warning(
-                    "Hint LLM timed out after %.1fs; falling back to local catalog matching",
+                    "Hint LLM timed out after %.1fs; falling back to local catalog matching (prompt_version=%s)",
                     self.llm_timeout,
+                    HINT_PROMPT_SPEC.version,
                 )
                 return self._lexical_fallback_selection(intent, candidates, reason="LLM provider timed out")
             except LLMRateLimitError as e:
                 if self.fallback_on_error:
+                    metrics_registry.observe_llm_fallback(operation="catalog_hint", reason="rate_limit")
                     logger.warning("Hint LLM rate-limited; falling back to local catalog matching: %s", e)
                     return self._lexical_fallback_selection(intent, candidates, reason="LLM rate limit reached")
                 raise HintClientError(f"LLM rate limit exhausted: {e}") from e
             except LLMClientError as e:
                 if self.fallback_on_error:
+                    metrics_registry.observe_llm_fallback(operation="catalog_hint", reason="client_error")
                     logger.warning("Hint LLM error; falling back to local catalog matching: %s", e)
                     return self._lexical_fallback_selection(intent, candidates, reason="LLM provider unavailable")
                 raise HintClientError(f"LLM provider error: {e}") from e
             except (LLMParseError, HintParseError, HintValidationError) as e:
+                metrics_registry.observe_llm_parse_failure(
+                    operation="catalog_hint",
+                    model=getattr(self.llm_client, "model", "unknown"),
+                )
                 last_error = str(e)
                 logger.warning(
                     "Hint attempt %d/%d failed: %s",
@@ -383,6 +399,8 @@ class CatalogHintService:
                 "run_skill_draft",
                 job.id,
                 **payload,
+                trace_context=inject_trace_context(),
+                user_id=viewer_id,
                 _job_id=f"skill_draft:{job.id}",
                 _queue_name=INGESTION_QUEUE,
             )

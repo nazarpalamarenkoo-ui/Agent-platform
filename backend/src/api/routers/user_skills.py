@@ -16,6 +16,7 @@ from src.schemas.skill_drafts import (
     AttachPacksResponse,
     PackSuggestion,
     SkillDraftConfirm,
+    SkillDraftDiscardResponse,
     SkillDraftJobResponse,
     SkillDraftRequest,
     SkillDraftStatus,
@@ -127,6 +128,23 @@ async def confirm_skill_draft(
 ):
     try:
         return MySkillRead.model_validate(await service.confirm(actor, job_id, body))
+    except ValueError as e:
+        raise to_http(e)
+
+
+@router.post(
+    "/drafts/{job_id}/discard",
+    response_model=SkillDraftDiscardResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def discard_skill_draft(
+    job_id: int,
+    actor: User = Depends(get_current_user),
+    service: SkillDraftService = Depends(get_skill_draft_service),
+):
+    try:
+        outcome = await service.discard(actor, job_id)
+        return SkillDraftDiscardResponse(job_id=job_id, outcome=outcome)
     except ValueError as e:
         raise to_http(e)
 

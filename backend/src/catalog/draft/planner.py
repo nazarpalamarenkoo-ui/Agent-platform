@@ -3,12 +3,16 @@ import logging
 import re
 from dataclasses import dataclass, field
 
+from src.core.metrics import metrics_registry
+from src.core.prompts import register_prompt
+
 logger = logging.getLogger(__name__)
 
 MAX_PACKS = 3
 MAX_QUERIES = 3
 MAX_QUERY_CHARS = 120
 PLAN_TIMEOUT = 15.0
+DRAFT_PLAN_PROMPT_VERSION = "1.0.0"
 _KEY = re.compile(r"^pack:(\d+)$")
 
 PLAN_SYSTEM_PROMPT = """You help pick knowledge packs and write search queries for
@@ -26,6 +30,8 @@ You are given a CLOSED list of packs: "pack:<id>: name - description".
 Return ONE JSON object and nothing else:
 {"pack_keys": ["pack:1"], "queries": ["..."]}
 """
+
+DRAFT_PLAN_PROMPT_SPEC = register_prompt("draft_planner", DRAFT_PLAN_PROMPT_VERSION, PLAN_SYSTEM_PROMPT)
 
 
 @dataclass
@@ -49,11 +55,17 @@ class DraftPlanner:
         prompt = f"User request: {intent.strip()}\n\n## Knowledge Packs\n{listing}\n"
 
         try:
+            metrics_registry.observe_prompt_use(
+                prompt_name=DRAFT_PLAN_PROMPT_SPEC.name,
+                prompt_version=DRAFT_PLAN_PROMPT_SPEC.version,
+                prompt_sha256=DRAFT_PLAN_PROMPT_SPEC.sha256,
+            )
             raw = await asyncio.wait_for(
                 self.llm_client.complete_json(prompt=prompt, system=PLAN_SYSTEM_PROMPT),
                 PLAN_TIMEOUT,
             )
-        except Exception:
+        except Exception as e:
+            metrics_registry.observe_llm_fallback(operation="draft_planner", reason=type(e).__name__)
             logger.exception("draft planner failed")
             return DraftPlan()
         return self._parse(raw, valid)

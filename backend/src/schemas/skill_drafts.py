@@ -49,6 +49,8 @@ class SkillDraftResult(BaseModel):
     sources: list[str] = Field(default_factory=list)
     used_packs: list[UsedPack] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    prompt_name: str | None = None
+    prompt_version: str | None = None
 
 
 class SkillDraftStatus(BaseModel):
@@ -63,6 +65,11 @@ class SkillDraftConfirm(BaseModel):
     description: str | None = Field(default=None, min_length=1, max_length=255)
     content: str | None = Field(default=None, min_length=1, max_length=50_000)
     domain_ids: list[int] = Field(default_factory=list)
+
+
+class SkillDraftDiscardResponse(BaseModel):
+    job_id: int
+    outcome: str
 
 
 class AttachPacksRequest(BaseModel):

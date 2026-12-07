@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from src.api.auth.auth import get_current_user, require_admin
 from src.core.logging import get_request_id
+from src.core.tracing import inject_trace_context
 from src.db.models.background_jobs import JobType
 from src.db.models.users import User
 from src.dependencies import (
@@ -163,6 +164,8 @@ async def ingest_from_web(
             "run_discovery_ingest",
             job.id,
             **payload,
+            trace_context=inject_trace_context(),
+            user_id=actor.id,
             _job_id=f"discovery_ingest:{job.id}",
             _queue_name=INGESTION_QUEUE,
         )

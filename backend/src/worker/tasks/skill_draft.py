@@ -1,6 +1,7 @@
 import logging
 
 from src.catalog.draft.models import DraftSpec, Snippet
+from src.core.metrics import metrics_registry
 from src.rag.retrieval.agentic.llm_client import track_token_usage
 from src.worker.tracked import run_tracked_job
 
@@ -21,6 +22,8 @@ async def run_skill_draft(
     snippets: list[dict] | None = None,
     retrieval_warnings: list[str] | None = None,
     request_id: str | None = None,
+    trace_context: dict[str, str] | None = None,
+    user_id: int | None = None,
 ) -> dict:
     async def work():
         with track_token_usage() as usage:
@@ -35,6 +38,9 @@ async def run_skill_draft(
                         warnings=tuple(retrieval_warnings or []),
                     )
                 )
+            except Exception:
+                metrics_registry.observe_skill_draft_outcome(outcome="failed", grounded=False)
+                raise
             finally:
                 token_repo = ctx.get("token_repo")
                 job_repo = ctx.get("job_repo")
@@ -51,6 +57,10 @@ async def run_skill_draft(
                         logger.warning(
                             "Failed to record draft token usage for job %s", job_id, exc_info=True
                         )
+        metrics_registry.observe_skill_draft_outcome(
+            outcome="generated",
+            grounded=bool(getattr(result, "grounded", False)),
+        )
         return result.model_dump(mode="json")
 
     return await run_tracked_job(
@@ -58,5 +68,7 @@ async def run_skill_draft(
         job_id,
         work,
         request_id=request_id,
+        trace_context=trace_context,
+        user_id=user_id,
         job_name="run_skill_draft",
     )

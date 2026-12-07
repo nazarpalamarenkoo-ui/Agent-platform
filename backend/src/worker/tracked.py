@@ -7,6 +7,7 @@ from typing import Any, Awaitable, Callable
 
 from src.core.logging import bind_log_context
 from src.core.metrics import metrics_registry
+from src.core.tracing import extract_trace_context, trace_span
 from src.repositories.background_job_repo import BackgroundJobRepository
 
 logger = logging.getLogger(__name__)
@@ -26,14 +27,21 @@ async def run_tracked_job(
     work: Callable[[], Awaitable[Any]],
     *,
     request_id: str | None = None,
+    trace_context: dict[str, str] | None = None,
+    user_id: int | None = None,
     job_name: str = "background_job",
 ) -> dict:
-    with bind_log_context(request_id=request_id, job_id=job_id):
+    with bind_log_context(request_id=request_id, job_id=job_id, user_id=user_id):
         start = time.perf_counter()
         logger.info("Background job %d (%s) started", job_id, job_name)
         await job_repo.mark_running(job_id)
         try:
-            result = to_jsonable(await work())
+            with trace_span(
+                "worker.job",
+                {"job_id": job_id, "job.name": job_name, "request_id": request_id},
+                parent_context=extract_trace_context(trace_context),
+            ):
+                result = to_jsonable(await work())
         except asyncio.CancelledError:
             duration_s = time.perf_counter() - start
             metrics_registry.observe_arq_job(

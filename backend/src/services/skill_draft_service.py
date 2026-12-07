@@ -1,8 +1,11 @@
+from difflib import SequenceMatcher
 import logging
 
 from arq.connections import ArqRedis
 from src.catalog.draft.planner import DraftPlanner
 from src.core.logging import get_request_id
+from src.core.metrics import metrics_registry
+from src.core.tracing import inject_trace_context
 from src.schemas.skill_drafts import PackRef, PackSuggestion
 from src.catalog.draft.sources import WARN_NO_PACKS, collect_snippets
 from src.db.models.background_jobs import JobStatus, JobType
@@ -10,6 +13,7 @@ from src.db.models.skills import Skill
 from src.db.models.users import User
 from src.rag.retrieval.agentic.llm_client import track_token_usage
 from src.repositories.background_job_repo import BackgroundJobRepository
+from src.repositories.skill_draft_feedback_repo import SkillDraftFeedbackRepository
 from src.repositories.skill_repo import SkillRepository
 from src.repositories.knowledge_pack_repo import KnowledgePackRepository
 from src.repositories.token_usage_event_repo import TokenUsageEventRepository
@@ -29,8 +33,29 @@ logger = logging.getLogger(__name__)
 
 GENERIC_DRAFT_ERROR = "Draft generation failed, try again later"
 CONFIRMED_KEY = "confirmed_skill_id"
+DISCARDED_KEY = "discarded"
 PACKS_UNAVAILABLE = "One or more selected knowledge packs are unavailable"
 TOKEN_LIMIT_EXCEEDED = "Token limit exceeded"
+
+
+def _compute_edit_outcome(
+    *,
+    draft_name: str,
+    draft_description: str,
+    draft_content: str,
+    final_name: str,
+    final_description: str,
+    final_content: str,
+) -> tuple[str, float]:
+    clean = (
+        draft_name.strip() == final_name.strip()
+        and draft_description.strip() == final_description.strip()
+        and draft_content.strip() == final_content.strip()
+    )
+    if clean:
+        return "accepted_clean", 0.0
+    ratio = SequenceMatcher(None, draft_content.strip(), final_content.strip()).ratio()
+    return "accepted_edited", round(max(0.0, min(1.0, 1.0 - ratio)), 4)
 
 class DraftQueueError(Exception):
     pass
@@ -48,6 +73,7 @@ class SkillDraftService:
         pack_repo: KnowledgePackRepository,
         planner: DraftPlanner,
         token_repo: TokenUsageEventRepository | None = None,
+        feedback_repo: SkillDraftFeedbackRepository | None = None,
     ):
         self.job_repo = job_repo
         self.arq_pool = arq_pool
@@ -58,6 +84,7 @@ class SkillDraftService:
         self.pack_repo = pack_repo
         self.planner = planner
         self.token_repo = token_repo
+        self.feedback_repo = feedback_repo
         
     async def _resolve_packs(self, actor: User, req: SkillDraftRequest) -> list:
         packs: dict[int, object] = {}
@@ -133,6 +160,8 @@ class SkillDraftService:
                 "run_skill_draft",
                 job.id,
                 **payload,
+                trace_context=inject_trace_context(),
+                user_id=actor.id,
                 _job_id=f"skill_draft:{job.id}",
                 _queue_name=INGESTION_QUEUE,
             )
@@ -182,18 +211,99 @@ class SkillDraftService:
                 pass
 
         draft = SkillDraftResult.model_validate(draft_data)
+        final_name = body.skill_name or draft.skill_name
+        final_description = body.description or draft.description
+        final_content = body.content or draft.content
         domain_ids = body.domain_ids or sorted(
             {p.domain_id for p in draft.used_packs if p.domain_id is not None}
         )
         skill = await self.user_skills.create_skill(
             actor,
-            body.skill_name or draft.skill_name,
-            body.description or draft.description,
-            body.content or draft.content,
+            final_name,
+            final_description,
+            final_content,
             domain_ids,
         )
         await self.job_repo.set_result(job.id, {**draft_data, CONFIRMED_KEY: skill.id})
+
+        grounded = bool(getattr(draft, "grounded", False))
+        prompt_version = getattr(draft, "prompt_version", None)
+        outcome, edit_ratio = _compute_edit_outcome(
+            draft_name=draft.skill_name,
+            draft_description=draft.description,
+            draft_content=draft.content,
+            final_name=final_name,
+            final_description=final_description,
+            final_content=final_content,
+        )
+        metrics_registry.observe_skill_draft_outcome(outcome=outcome, grounded=grounded)
+        if self.feedback_repo is not None:
+            try:
+                await self.feedback_repo.record(
+                    user_id=actor.id,
+                    job_id=job.id,
+                    skill_id=skill.id,
+                    outcome=outcome,
+                    grounded=grounded,
+                    prompt_version=prompt_version,
+                    edit_distance_ratio=edit_ratio,
+                    draft_snapshot=(
+                        {
+                            "skill_name": draft.skill_name,
+                            "description": draft.description,
+                            "content": draft.content,
+                        }
+                        if outcome == "accepted_edited"
+                        else None
+                    ),
+                    final_snapshot=(
+                        {
+                            "skill_name": final_name,
+                            "description": final_description,
+                            "content": final_content,
+                        }
+                        if outcome == "accepted_edited"
+                        else None
+                    ),
+                )
+            except Exception:
+                logger.warning("Failed to record draft confirm feedback for job %s", job.id, exc_info=True)
         return skill
+
+    async def discard(self, actor: User, job_id: int) -> str:
+        job = await self._get_owned_job(actor, job_id)
+        if not job.result:
+            return "discarded"
+
+        raw_result = dict(job.result)
+        if raw_result.get(CONFIRMED_KEY) is not None or raw_result.get(DISCARDED_KEY):
+            return "discarded"
+
+        draft = SkillDraftResult.model_validate(
+            {k: v for k, v in raw_result.items() if k not in (CONFIRMED_KEY, DISCARDED_KEY)}
+        )
+        grounded = bool(getattr(draft, "grounded", False))
+        prompt_version = getattr(draft, "prompt_version", None)
+
+        await self.job_repo.set_result(job.id, {**raw_result, DISCARDED_KEY: True})
+        metrics_registry.observe_skill_draft_outcome(outcome="discarded", grounded=grounded)
+        if self.feedback_repo is not None:
+            try:
+                await self.feedback_repo.record(
+                    user_id=actor.id,
+                    job_id=job.id,
+                    outcome="discarded",
+                    grounded=grounded,
+                    prompt_version=prompt_version,
+                    draft_snapshot={
+                        "skill_name": draft.skill_name,
+                        "description": draft.description,
+                        "content": draft.content,
+                    },
+                )
+            except Exception:
+                logger.warning("Failed to record draft discard feedback for job %s", job.id, exc_info=True)
+        return "discarded"
     
     async def suggest_packs(self, intent: str) -> PackSuggestion:
         plan = await self.planner.plan(intent, pick_packs=True)

@@ -15,6 +15,8 @@ async def run_discovery_ingest(
     knowledge_type: str,
     knowledge_pack_id: int,
     request_id: str | None = None,
+    trace_context: dict[str, str] | None = None,
+    user_id: int | None = None,
 ) -> dict:
 
     async def work():
@@ -30,5 +32,7 @@ async def run_discovery_ingest(
         job_id,
         work,
         request_id=request_id,
+        trace_context=trace_context,
+        user_id=user_id,
         job_name="run_discovery_ingest",
     )
