@@ -41,4 +41,7 @@ export const mySkillsApi = {
 
   confirmDraft: (jobId: number, body: SkillDraftConfirm) =>
     http.post<MySkillRead>(`/my/skills/drafts/${jobId}/confirm`, body),
+
+  discardDraft: (jobId: number) =>
+    http.post<{ job_id: number; outcome: string }>(`/my/skills/drafts/${jobId}/discard`),
 }

@@ -1,4 +1,7 @@
 import { useState, type FormEvent } from "react"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useAuth } from "@/auth/useAuth"
+import { domainsApi, knowledgeApi, knowledgePacksApi } from "@/api"
 import { Chip } from "@/components/Chip"
 import { Notice } from "@/components/Notice"
 import { Button } from "@/components/ui/button"
@@ -8,7 +11,7 @@ import { useCatalogHint } from "@/hooks/useBundleBuilder"
 import { useSkillDraft } from "@/hooks/useSkillDraft"
 import { getErrorMessage, isApiError } from "@/lib/http"
 import { readStoredHint, storeHint } from "@/lib/skillDraft"
-import type { HintGap, HintResponse, MySkillRead } from "@/types/Index"
+import type { DomainRead, HintGap, HintResponse, KnowledgePackRead, MySkillRead } from "@/types/Index"
 
 interface HintPanelProps {
   onApply: (hint: HintResponse) => void
@@ -19,6 +22,121 @@ interface HintPanelProps {
 
 const areaClass =
   "mt-2 w-full rounded-md border border-hairline/30 bg-transparent p-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+
+function flattenDomains(domains: DomainRead[]): DomainRead[] {
+  const result: DomainRead[] = []
+  const visit = (items: DomainRead[]) => {
+    for (const item of items) {
+      result.push(item)
+      visit(item.children ?? [])
+    }
+  }
+  visit(domains)
+  return Array.from(new Map(result.map((domain) => [domain.id, domain])).values())
+}
+
+function packSlug(name: string): string {
+  return name
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^\p{L}\p{N}]+/gu, "-")
+    .replace(/^-|-$/g, "")
+}
+
+function AdminPackGap({ gap }: { gap: HintGap }) {
+  const [open, setOpen] = useState(false)
+  const [domainId, setDomainId] = useState("")
+  const [status, setStatus] = useState("")
+  const [createdPack, setCreatedPack] = useState<KnowledgePackRead | null>(null)
+  const queryClient = useQueryClient()
+  const domains = useQuery({
+    queryKey: ["domains", "for-knowledge-pack"],
+    queryFn: ({ signal }) => domainsApi.list({ limit: 500 }, { signal }),
+    enabled: open,
+  })
+  const createPack = useMutation({
+    mutationFn: ({ selectedDomainId }: { selectedDomainId: number }) =>
+      knowledgePacksApi.create({
+        name: gap.name,
+        description: gap.description,
+        domain_id: selectedDomainId,
+        slug: packSlug(gap.name),
+      }),
+    onSuccess: (pack) => {
+      setCreatedPack(pack)
+      void queryClient.invalidateQueries({ queryKey: ["catalog", "packs"] })
+    },
+  })
+  const queueDiscovery = useMutation({
+    mutationFn: () => {
+      if (!createdPack) throw new Error("Create the knowledge pack first")
+      return knowledgeApi.ingestWeb({
+        query: `${gap.name}. ${gap.description}`,
+        document_type: "manual",
+        knowledge_type: "reference",
+        knowledge_pack_id: createdPack.id,
+      })
+    },
+    onSuccess: (job) => {
+      setStatus(`Created “${createdPack?.name}”; RAG discovery queued (job #${job.job_id}).`)
+      setOpen(false)
+    },
+  })
+
+  const busy = createPack.isPending || queueDiscovery.isPending
+  const domainOptions = domains.data ? flattenDomains(domains.data) : []
+  return (
+    <div className="mt-2">
+      {status ? <p role="status" className="text-xs text-muted-foreground">{status}</p> : null}
+      <Button variant="outline" size="sm" disabled={busy} onClick={() => setOpen((value) => !value)}>
+        {open ? "Cancel" : createdPack ? "Continue RAG indexing" : "Create pack and index"}
+      </Button>
+      {open ? (
+        <div className="mt-3 space-y-3 rounded-lg border border-hairline/30 p-4">
+          <p className="text-xs text-muted-foreground">
+            Creates this pack, then searches for documentation and queues accepted sources for RAG ingestion.
+          </p>
+          <label className="block text-sm">
+            Knowledge domain
+            <select
+              aria-label={`Knowledge domain for ${gap.name}`}
+              value={domainId}
+              onChange={(event) => setDomainId(event.target.value)}
+              className={areaClass}
+            >
+              <option value="">Select a domain</option>
+              {domainOptions.map((domain) => (
+                <option key={domain.id} value={domain.id}>{domain.name}</option>
+              ))}
+            </select>
+          </label>
+          {domains.isLoading ? (
+            <p className="text-xs text-muted-foreground">Loading domains…</p>
+          ) : null}
+          {domains.error ? <Notice tone="error">{getErrorMessage(domains.error)}</Notice> : null}
+          {createPack.error ? <Notice tone="error">{getErrorMessage(createPack.error)}</Notice> : null}
+          {queueDiscovery.error ? (
+            <Notice tone="error">
+              Pack created, but discovery could not be queued: {getErrorMessage(queueDiscovery.error)}
+            </Notice>
+          ) : null}
+          <Button
+            size="sm"
+            disabled={busy || (!createdPack && (!domainId || domainOptions.length === 0))}
+            onClick={() =>
+              createdPack
+                ? queueDiscovery.mutate()
+                : createPack.mutate({ selectedDomainId: Number(domainId) })
+            }
+          >
+            {busy ? "Working…" : createdPack ? "Queue RAG discovery" : "Create pack"}
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  )
+}
 
 
 export function HintPanel({
@@ -35,6 +153,7 @@ export function HintPanel({
   const [directSource, setDirectSource] = useState("")
   const [openToolGap, setOpenToolGap] = useState<string | null>(null)
   const [addedToolGaps, setAddedToolGaps] = useState<Set<string>>(() => new Set())
+  const { isAdmin } = useAuth()
   const hint = useCatalogHint()
   const draft = useSkillDraft({ configBundleId, onSaved: onSkillSaved })
 
@@ -198,8 +317,14 @@ export function HintPanel({
                           {isToolFormOpen ? "Cancel" : "Add tool"}
                         </Button>
                       )
+                    ) : gap.kind === "pack" ? (
+                      isAdmin ? (
+                        <AdminPackGap gap={gap} />
+                      ) : (
+                        <p className="text-xs text-muted-foreground">An admin can create this pack and queue it for RAG discovery.</p>
+                      )
                     ) : (
-                      <p className="text-xs text-muted-foreground">Needs an admin to add it.</p>
+                      <p className="text-xs text-muted-foreground">An admin can add this item.</p>
                     )}
                   </div>
 

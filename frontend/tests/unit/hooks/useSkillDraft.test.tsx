@@ -220,7 +220,14 @@ describe("useSkillDraft: saving", () => {
     expect(hook.current.phase.name).toBe("ready")
   })
 
-  it("discards locally: clears state and sessionStorage", async () => {
+  it("discards locally and reports discard feedback to backend when draft was ready", async () => {
+    let discardedJobId: string | undefined
+    server.use(
+      mock.post(`${BASE}/my/skills/drafts/:jobId/discard`, ({ params }) => {
+        discardedJobId = String(params.jobId)
+        return HttpResponse.json({ job_id: Number(params.jobId), outcome: "discarded" })
+      }),
+    )
     const { result: hook } = await readyHook()
     expect(readStoredJob()).toBe(9)
 
@@ -228,6 +235,7 @@ describe("useSkillDraft: saving", () => {
 
     expect(hook.current.phase.name).toBe("idle")
     expect(readStoredJob()).toBeNull()
+    await waitFor(() => expect(discardedJobId).toBe("9"))
   })
 })
 

@@ -154,7 +154,7 @@ export function useSkillDraft({
   const { reset: resetRequest } = request
   const { reset: resetConfirm } = confirm
 
-  const discard = useCallback(() => {
+  const clearDraftState = useCallback(() => {
     clearStoredJob()
     clearStoredInlineDraft()
     clearStoredDraftEdits()
@@ -195,10 +195,10 @@ export function useSkillDraft({
 
   const requestDraft = useCallback(
     (args: RequestDraftArgs) => {
-      discard()
+      clearDraftState()
       request.mutate(args)
     },
-    [discard, request],
+    [clearDraftState, request],
   )
 
   const save = useCallback(
@@ -231,6 +231,13 @@ export function useSkillDraft({
     }
     return { name: "waiting", jobId, label: data.status === "running" ? "Generating" : "Queued" }
   })()
+
+  const discard = useCallback(() => {
+    if (phase.name === "ready" && phase.jobId > 0) {
+      void mySkillsApi.discardDraft(phase.jobId).catch(() => {})
+    }
+    clearDraftState()
+  }, [phase, clearDraftState])
 
   const confirmConflict = isApiError(confirm.error) && confirm.error.status === 409
 
