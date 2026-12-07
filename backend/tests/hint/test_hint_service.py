@@ -512,6 +512,11 @@ def test_propose_enqueues_async_draft_job_when_arq_and_job_repo_present():
     assert len(llm.calls) == 1  # only selection LLM call, no blocking 2-phase generation!
     job_repo.create.assert_awaited_once()
     arq_pool.enqueue_job.assert_awaited_once()
+    assert knowledge.calls == []  # RAG lookup now happens in the worker.
+    queued = arq_pool.enqueue_job.call_args.kwargs
+    assert queued["retrieval_queries"] == ["docker compose healthcheck"]
+    assert queued["knowledge_packs"][0]["slug"] == "docker-docs"
+    assert queued["require_grounding"] is True
 
 
 def test_propose_falls_back_to_lexical_match_on_llm_timeout():

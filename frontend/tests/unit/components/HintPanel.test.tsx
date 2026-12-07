@@ -2,6 +2,7 @@ import { render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { http as mock, HttpResponse } from "msw"
+import { setToken } from "@/auth/session"
 import { HintPanel } from "@/components/builder/HintPanel"
 import type { HintResponse, MySkillRead } from "@/types/Index"
 import { server } from "../../server"
@@ -83,7 +84,7 @@ describe('HintPanel: "Not in the catalog" section', () => {
     expect(screen.queryByText("Not in the catalog")).not.toBeInTheDocument()
   })
 
-  it("shows draft button for skill gaps, add button for tool gaps, and admin text for pack gaps", async () => {
+  it("shows draft and tool actions and explains that admins add pack gaps", async () => {
     const { user } = renderPanel()
 
     await askHint(user)
@@ -91,7 +92,58 @@ describe('HintPanel: "Not in the catalog" section', () => {
     expect(screen.getByText("Not in the catalog")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Create draft: Docker review" })).toBeEnabled()
     expect(screen.getByRole("button", { name: "Add tool: Grafana" })).toBeEnabled()
-    expect(screen.getAllByText("Needs an admin to add it.")).toHaveLength(1)
+    expect(screen.getByText("An admin can create this pack and queue it for RAG discovery.")).toBeInTheDocument()
+  })
+
+  it("lets an admin create a suggested pack and queues discovery only once", async () => {
+    let queued = 0
+    server.use(
+      mock.get(`${BASE}/users/me`, () => HttpResponse.json({
+        id: 5,
+        username: "demo-admin",
+        email: "demo-admin@example.local",
+        role: "admin",
+        tokens_used: 0,
+        token_limit: 500_000,
+      })),
+      mock.get(`${BASE}/domains`, () => HttpResponse.json([
+        { id: 12, slug: "ops", name: "Operations", description: "Operations docs", parent_domain_id: null, children: [] },
+      ])),
+      mock.post(`${BASE}/knowledge-packs`, () => HttpResponse.json({
+        id: 44,
+        name: "SRE handbook",
+        slug: "sre-handbook",
+        domain_id: 12,
+        description: "Runbooks",
+        version: 1,
+      }, { status: 201 })),
+      mock.post(`${BASE}/knowledge/ingest/web`, () => {
+        queued += 1
+        return HttpResponse.json({ job_id: 88, status: "pending" }, { status: 202 })
+      }),
+      mock.get(`${BASE}/knowledge/ingest/jobs/88`, () => HttpResponse.json({
+        id: 88,
+        job_type: "discovery_ingest",
+        status: "pending",
+        result: null,
+        error: null,
+        created_at: "2026-12-07T12:00:00Z",
+        started_at: null,
+        finished_at: null,
+      })),
+    )
+    setToken("demo-admin-token")
+    const { user } = renderPanel()
+    await askHint(user)
+
+    await user.click(screen.getByRole("button", { name: "Create pack and index" }))
+    await user.selectOptions(await screen.findByLabelText("Knowledge domain for SRE handbook"), "12")
+    await user.click(screen.getByRole("button", { name: "Create pack" }))
+    await user.click(await screen.findByRole("button", { name: "Queue RAG discovery" }))
+
+    expect(await screen.findByText(/RAG discovery is pending \(job #88\)/)).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Discovery in progress…" })).toBeDisabled()
+    expect(queued).toBe(1)
   })
 
   it("lets any user add a custom tool directly from a tool gap", async () => {

@@ -343,6 +343,28 @@ class CatalogHintService:
                 if isinstance(q, str) and q.strip()
             )
         )
+
+        # Catalog hints are interactive. When the queue is available, create the
+        # draft job now and let the worker retrieve sources and generate the skill.
+        # This keeps slow RAG/model startup out of the /catalog/hint request.
+        if async_skill_generation and self.job_repo is not None and self.arq_pool is not None:
+            focused_query = next(
+                (q.strip() for q in selection.search_queries if isinstance(q, str) and q.strip()),
+                intent,
+            )
+            enqueued_job_id = await self._enqueue_grounded_skill_job(
+                viewer_id=viewer_id,
+                intent=intent,
+                # Use the planner's focused RAG query and avoid fanning one
+                # interactive hint into several expensive reranker calls.
+                queries=[focused_query],
+                packs=packs,
+            )
+            proposal.draft_job_id = enqueued_job_id
+            return
+
+        # Synchronous generation is retained for explicit callers that disable
+        # async mode and for lightweight service tests without a worker queue.
         snippets_raw, warnings = await collect_snippets(
             self.knowledge_service,
             queries,
@@ -351,17 +373,6 @@ class CatalogHintService:
         )
         if not snippets_raw:
             return
-
-        if async_skill_generation and self.job_repo is not None and self.arq_pool is not None:
-            enqueued_job_id = await self._enqueue_grounded_skill_job(
-                viewer_id=viewer_id,
-                intent=intent,
-                snippets_raw=snippets_raw,
-                warnings=warnings,
-            )
-            if enqueued_job_id is not None:
-                proposal.draft_job_id = enqueued_job_id
-                return
 
         proposal.generated_skill = await self._run_sync_skill_generation(
             intent=intent,
@@ -374,16 +385,25 @@ class CatalogHintService:
         *,
         viewer_id: int,
         intent: str,
-        snippets_raw: list[dict],
-        warnings: list[str],
+        queries: list[str],
+        packs: list,
     ) -> int | None:
         payload = {
             "intent": intent,
             "skill_name": None,
             "description": None,
             "source_text": None,
-            "snippets": snippets_raw,
-            "retrieval_warnings": warnings,
+            "retrieval_queries": queries,
+            "require_grounding": True,
+            "knowledge_packs": [
+                {
+                    "id": pack.id,
+                    "slug": pack.slug,
+                    "name": pack.name,
+                    "domain_id": getattr(pack, "domain_id", None),
+                }
+                for pack in packs
+            ],
         }
         req_id = get_request_id()
         if req_id and req_id != "-":
@@ -409,7 +429,7 @@ class CatalogHintService:
                 return None
             return job.id
         except Exception as exc:
-            logger.warning("Hint async skill enqueue failed, falling back to sync: %s", exc)
+            logger.warning("Hint async skill enqueue failed; returning hint without a draft: %s", exc)
             return None
 
     async def _run_sync_skill_generation(

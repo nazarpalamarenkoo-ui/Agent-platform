@@ -9,7 +9,7 @@ logger = logging.getLogger(__name__)
 
 MAX_SNIPPETS = 8
 MAX_SNIPPET_CHARS = 1500
-SEARCH_TIMEOUT = 20.0
+SEARCH_TIMEOUT = 60.0
 
 HYBRID_LIMIT = 8
 HYBRID_TOP_N = 8
@@ -68,7 +68,20 @@ async def collect_snippets(
                 SEARCH_TIMEOUT,
             )
 
-        outcomes = await asyncio.gather(*(one(q) for q in queries), return_exceptions=True)
+        outcomes = await asyncio.gather(
+            *(one(query) for query in queries), return_exceptions=True
+        )
+        # Some native-backed retrieval components can reject overlapping calls
+        # with "Already borrowed". Retry only those failed queries after the
+        # concurrent batch has completed, so the normal path stays parallel.
+        for index, outcome in enumerate(outcomes):
+            if isinstance(outcome, RuntimeError) and "Already borrowed" in str(outcome):
+                try:
+                    outcomes[index] = await asyncio.wait_for(
+                        one(queries[index]), min(SEARCH_TIMEOUT, 20.0)
+                    )
+                except Exception as exc:
+                    outcomes[index] = exc
 
     results: list = []
     failed = 0

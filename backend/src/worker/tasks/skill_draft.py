@@ -1,6 +1,8 @@
 import logging
+from types import SimpleNamespace
 
 from src.catalog.draft.models import DraftSpec, Snippet
+from src.catalog.draft.sources import collect_snippets
 from src.core.metrics import metrics_registry
 from src.rag.retrieval.agentic.llm_client import track_token_usage
 from src.worker.tracked import run_tracked_job
@@ -21,11 +23,35 @@ async def run_skill_draft(
     source_text: str | None = None,
     snippets: list[dict] | None = None,
     retrieval_warnings: list[str] | None = None,
+    retrieval_queries: list[str] | None = None,
+    knowledge_packs: list[dict] | None = None,
+    require_grounding: bool = False,
     request_id: str | None = None,
     trace_context: dict[str, str] | None = None,
     user_id: int | None = None,
 ) -> dict:
     async def work():
+        resolved_snippets = snippets or []
+        resolved_warnings = retrieval_warnings or []
+        if retrieval_queries and knowledge_packs:
+            knowledge_search = ctx.get("knowledge_search")
+            if knowledge_search is None:
+                from src.worker.deps import build_worker_knowledge_search
+
+                knowledge_search = build_worker_knowledge_search(
+                    corpus_builder=ctx["corpus_builder"],
+                    embedding=ctx["embedding"],
+                )
+                ctx["knowledge_search"] = knowledge_search
+            resolved_snippets, resolved_warnings = await collect_snippets(
+                knowledge_search,
+                retrieval_queries,
+                [SimpleNamespace(**pack) for pack in knowledge_packs],
+                document_repo=ctx.get("document_repo"),
+            )
+            if require_grounding and not resolved_snippets:
+                raise ValueError("No relevant source material found in the selected knowledge packs")
+
         with track_token_usage() as usage:
             try:
                 result = await ctx["draft_generator"].generate(
@@ -34,8 +60,8 @@ async def run_skill_draft(
                         skill_name=skill_name,
                         description=description,
                         source_text=source_text,
-                        snippets=tuple(_snippet(s) for s in snippets or []),
-                        warnings=tuple(retrieval_warnings or []),
+                        snippets=tuple(_snippet(s) for s in resolved_snippets),
+                        warnings=tuple(resolved_warnings),
                     )
                 )
             except Exception:

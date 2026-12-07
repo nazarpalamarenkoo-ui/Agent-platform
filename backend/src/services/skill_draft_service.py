@@ -32,6 +32,10 @@ from src.worker.queues import INGESTION_QUEUE
 logger = logging.getLogger(__name__)
 
 GENERIC_DRAFT_ERROR = "Draft generation failed, try again later"
+NO_RELEVANT_SOURCES_ERROR = (
+    "No relevant indexed sources were found in the selected knowledge packs. "
+    "Run discovery for a pack or choose one with relevant documents."
+)
 CONFIRMED_KEY = "confirmed_skill_id"
 DISCARDED_KEY = "discarded"
 PACKS_UNAVAILABLE = "One or more selected knowledge packs are unavailable"
@@ -180,10 +184,17 @@ class SkillDraftService:
         if job.status == JobStatus.DONE.value and job.result:
             draft_data, _ = self._split_result(job.result)
             draft = SkillDraftResult.model_validate(draft_data)
+        error = None
+        if job.error:
+            error = (
+                NO_RELEVANT_SOURCES_ERROR
+                if "No relevant source material found in the selected knowledge packs" in job.error
+                else GENERIC_DRAFT_ERROR
+            )
         return SkillDraftStatus(
             job_id=job.id,
             status=job.status,
-            error=GENERIC_DRAFT_ERROR if job.error else None,
+            error=error,
             draft=draft,
         )
         

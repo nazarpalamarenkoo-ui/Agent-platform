@@ -47,8 +47,8 @@ function packSlug(name: string): string {
 function AdminPackGap({ gap }: { gap: HintGap }) {
   const [open, setOpen] = useState(false)
   const [domainId, setDomainId] = useState("")
-  const [status, setStatus] = useState("")
   const [createdPack, setCreatedPack] = useState<KnowledgePackRead | null>(null)
+  const [discoveryJobId, setDiscoveryJobId] = useState<number | null>(null)
   const queryClient = useQueryClient()
   const domains = useQuery({
     queryKey: ["domains", "for-knowledge-pack"],
@@ -79,16 +79,34 @@ function AdminPackGap({ gap }: { gap: HintGap }) {
       })
     },
     onSuccess: (job) => {
-      setStatus(`Created “${createdPack?.name}”; RAG discovery queued (job #${job.job_id}).`)
-      setOpen(false)
+      setDiscoveryJobId(job.job_id)
     },
+  })
+  const discoveryJob = useQuery({
+    queryKey: ["knowledge", "ingest-job", discoveryJobId],
+    queryFn: ({ signal }) => knowledgeApi.job(discoveryJobId!, { signal }),
+    enabled: discoveryJobId !== null,
+    refetchInterval: (query) =>
+      query.state.data?.status === "pending" || query.state.data?.status === "running"
+        ? 2_000
+        : false,
   })
 
   const busy = createPack.isPending || queueDiscovery.isPending
+  const jobStatus = discoveryJob.data?.status
+  const jobActive =
+    discoveryJobId !== null &&
+    (jobStatus === undefined || jobStatus === "pending" || jobStatus === "running")
+  const jobDone = jobStatus === "done"
+  const jobFailed = jobStatus === "failed"
   const domainOptions = domains.data ? flattenDomains(domains.data) : []
   return (
     <div className="mt-2">
-      {status ? <p role="status" className="text-xs text-muted-foreground">{status}</p> : null}
+      {createdPack && discoveryJobId === null ? (
+        <p role="status" className="mb-2 text-xs text-muted-foreground">
+          Created “{createdPack.name}”. Queue discovery to find and index documentation.
+        </p>
+      ) : null}
       <Button variant="outline" size="sm" disabled={busy} onClick={() => setOpen((value) => !value)}>
         {open ? "Cancel" : createdPack ? "Continue RAG indexing" : "Create pack and index"}
       </Button>
@@ -97,20 +115,24 @@ function AdminPackGap({ gap }: { gap: HintGap }) {
           <p className="text-xs text-muted-foreground">
             Creates this pack, then searches for documentation and queues accepted sources for RAG ingestion.
           </p>
-          <label className="block text-sm">
-            Knowledge domain
-            <select
-              aria-label={`Knowledge domain for ${gap.name}`}
-              value={domainId}
-              onChange={(event) => setDomainId(event.target.value)}
-              className={areaClass}
-            >
-              <option value="">Select a domain</option>
-              {domainOptions.map((domain) => (
-                <option key={domain.id} value={domain.id}>{domain.name}</option>
-              ))}
-            </select>
-          </label>
+          {!createdPack ? (
+            <label className="block text-sm">
+              Knowledge domain
+              <select
+                aria-label={`Knowledge domain for ${gap.name}`}
+                value={domainId}
+                onChange={(event) => setDomainId(event.target.value)}
+                className={areaClass}
+              >
+                <option value="">Select a domain</option>
+                {domainOptions.map((domain) => (
+                  <option key={domain.id} value={domain.id}>{domain.name}</option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <p className="text-sm">Knowledge pack: <strong>{createdPack.name}</strong></p>
+          )}
           {domains.isLoading ? (
             <p className="text-xs text-muted-foreground">Loading domains…</p>
           ) : null}
@@ -121,16 +143,55 @@ function AdminPackGap({ gap }: { gap: HintGap }) {
               Pack created, but discovery could not be queued: {getErrorMessage(queueDiscovery.error)}
             </Notice>
           ) : null}
+          {discoveryJob.isError ? (
+            <Notice tone="error">Could not load discovery job status: {getErrorMessage(discoveryJob.error)}</Notice>
+          ) : null}
+          {discoveryJob.data?.status === "pending" || discoveryJob.data?.status === "running" ? (
+            <p role="status" className="text-sm">
+              RAG discovery is {discoveryJob.data.status} (job #{discoveryJob.data.id})…
+            </p>
+          ) : null}
+          {jobDone ? (() => {
+            const result = discoveryJob.data?.result ?? {}
+            const indexed = Array.isArray(result.succeeded) ? result.succeeded.length : 0
+            const duplicates = Array.isArray(result.skipped_duplicates) ? result.skipped_duplicates.length : 0
+            const failed = Array.isArray(result.failed) ? result.failed.length : 0
+            return (
+              <p role="status" className="text-sm">
+                Discovery complete (job #{discoveryJobId}): {indexed} indexed, {duplicates} duplicates skipped, {failed} failed.
+              </p>
+            )
+          })() : null}
+          {jobFailed ? (
+            <Notice tone="error">
+              Discovery failed (job #{discoveryJobId}): {discoveryJob.data?.error ?? "Unknown error"}
+            </Notice>
+          ) : null}
           <Button
             size="sm"
-            disabled={busy || (!createdPack && (!domainId || domainOptions.length === 0))}
+            disabled={
+              busy ||
+              jobActive ||
+              jobDone ||
+              (!createdPack && (!domainId || domainOptions.length === 0))
+            }
             onClick={() =>
               createdPack
                 ? queueDiscovery.mutate()
                 : createPack.mutate({ selectedDomainId: Number(domainId) })
             }
           >
-            {busy ? "Working…" : createdPack ? "Queue RAG discovery" : "Create pack"}
+            {busy
+              ? "Working…"
+              : !createdPack
+                ? "Create pack"
+                : jobActive
+                  ? "Discovery in progress…"
+                  : jobDone
+                    ? "Discovery complete"
+                    : jobFailed
+                      ? "Retry discovery"
+                      : "Queue RAG discovery"}
           </Button>
         </div>
       ) : null}

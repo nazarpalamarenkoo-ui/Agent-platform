@@ -21,12 +21,50 @@ from src.knowledge.corpus.builder import CorpusBuilder
 from src.knowledge.pipeline import IngestionPipeline
 from src.rag.embeddings.bge_m3 import Embedding
 from src.rag.retrieval.agentic.llm_client import LLMClient
+from src.rag.rag_schemas.search_filter import SearchFilter
+from src.rag.retrieval.dense_search import DenseSearch
+from src.rag.retrieval.hybrid_retrieval import HybridRetrieval
+from src.rag.retrieval.query_encoder import QueryEncoder
+from src.rag.retrieval.rrf import RRF
+from src.rag.retrieval.reranker import Reranker
+from src.rag.retrieval.sparse_search import SparseSearch
 from src.rag.storage.vector_store import QdrantVectorSearch
 from src.repositories.discovered_document_repo import DiscoveredDocumentRepository
 from src.repositories.document_chunk_repo import DocumentChunkRepository
 from src.repositories.document_repo import DocumentRepository
 from src.repositories.knowledge_pack_repo import KnowledgePackRepository
 from src.repositories.session_per_call import per_call
+
+
+class WorkerKnowledgeSearch:
+    """Pack-filtered hybrid search adapter used by background skill drafts."""
+
+    def __init__(self, hybrid: HybridRetrieval):
+        self.hybrid = hybrid
+
+    async def search_by_slugs(self, *, query: str, slugs: list[str], limit: int,
+                              top_n: int, k: int):
+        return await self.hybrid.retrieve(
+            query=query,
+            limit=limit,
+            top_n=top_n,
+            k=k,
+            filters=SearchFilter(knowledge_packs=slugs),
+        )
+
+
+def build_worker_knowledge_search(*, corpus_builder: CorpusBuilder,
+                                  embedding: Embedding) -> WorkerKnowledgeSearch:
+    vector_store = corpus_builder.pipeline.vector_store
+    hybrid = HybridRetrieval(
+        query_encoder=QueryEncoder(embedding),
+        sparse_search=SparseSearch(vector_store),
+        dense_search=DenseSearch(vector_store),
+        rrf=RRF(),
+        # Keep the optional hint draft from competing with the local judge for VRAM.
+        reranker=Reranker(device="cpu"),
+    )
+    return WorkerKnowledgeSearch(hybrid)
 
 
 async def build_corpus_builder(

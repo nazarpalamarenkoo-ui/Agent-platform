@@ -16,6 +16,7 @@ from src.dependencies import BROWSER_HEADERS
 from src.knowledge.acquisition.judge.judge_llm_client import JudgeLLMClient
 from src.rag.embeddings.bge_m3 import Embedding
 from src.repositories.background_job_repo import BackgroundJobRepository
+from src.repositories.document_repo import DocumentRepository
 from src.repositories.session_per_call import per_call
 from src.repositories.token_usage_event_repo import TokenUsageEventRepository
 from src.worker.deps import (
@@ -67,6 +68,7 @@ async def startup(ctx: dict) -> None:
 
     ctx["job_repo"] = BackgroundJobRepository()
     ctx["token_repo"] = per_call(TokenUsageEventRepository, AsyncSessionLocal)
+    ctx["document_repo"] = per_call(DocumentRepository, AsyncSessionLocal)
 
     stale = await ctx["job_repo"].fail_stale_running(
         "Worker restarted while job was running"

@@ -133,6 +133,7 @@ class TestRequestDraft:
         )
         repos.arq.enqueue_job.assert_awaited_once_with(
             "run_skill_draft", 10, **payload,
+            trace_context={}, user_id=1,
             _job_id="skill_draft:10", _queue_name=INGESTION_QUEUE,
         )
 
@@ -280,6 +281,17 @@ class TestGetStatus:
 
         assert status.error == GENERIC_DRAFT_ERROR
         assert status.draft is None
+
+    async def test_failed_hint_job_explains_missing_relevant_sources(self, service, repos):
+        repos.job.get.return_value = make_job(
+            status="failed",
+            error="ValueError: No relevant source material found in the selected knowledge packs",
+        )
+
+        status = await service.get_status(ACTOR, 10)
+
+        assert "No relevant indexed sources" in status.error
+        assert "Traceback" not in status.error
 
 
 class TestAttachUsedPacks:

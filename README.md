@@ -20,7 +20,7 @@ Users compose **Config Bundles** from reusable **Agent Profiles**, **Skills** (`
 ## Architecture
 
 ```
-Browser (localhost:3000)
+Browser (127.0.0.1:3000)
    │
    ▼
 Nginx (frontend) ──/api──► FastAPI (app :8000) ──► PostgreSQL (:5433)
@@ -38,16 +38,20 @@ For the full system breakdown (data model, pipelines, auth flow, caching, and sc
 
 | Service | Port | Purpose |
 | --- | --- | --- |
-| `frontend` | `3000` | React SPA served by Nginx, proxies `/api/*` to `app` |
-| `app` | `8000` | FastAPI HTTP API, OpenAPI docs at `/docs`, metrics at `/metrics` |
+| `frontend` | `127.0.0.1:3000` | React SPA served by Nginx, proxies `/api/*` to `app` |
+| `app` | `127.0.0.1:8000` | FastAPI HTTP API, OpenAPI docs at `/docs`, metrics at `/metrics` |
 | `worker` | `8001` (internal) | ARQ background worker (skill drafts, ingestion, daily Qdrant reconciliation) |
-| `postgres` | `5433` | PostgreSQL 16 (catalog, users, bundles, chunks metadata, token usage) |
-| `qdrant` | `6333` | Vector database for document chunks |
+| `postgres` | `127.0.0.1:5433` | PostgreSQL 16 (catalog, users, bundles, chunks metadata, token usage) |
+| `qdrant` | `127.0.0.1:6333` | Vector database for document chunks |
 | `redis` | internal | ARQ job queue, auth/candidate caches, refresh token JTI store |
-| `searxng` | `8080` | Local metasearch engine for knowledge discovery |
-| `llama-judge` | `8081` | Local `llama.cpp` server (CUDA) for document relevance judging |
-| `prometheus` | `9090` | Metrics scraping and TSDB |
-| `grafana` | `3001` | Pre-provisioned dashboards (default `admin` / `admin`) |
+| `searxng` | `127.0.0.1:8080` | Local metasearch engine for knowledge discovery |
+| `llama-judge` | `127.0.0.1:8081` | Local `llama.cpp` server (CUDA) for document relevance judging |
+| `prometheus` | `127.0.0.1:9090` | Metrics scraping and TSDB |
+| `grafana` | `127.0.0.1:3001` | Provisioned dashboards; credentials come from `.env` |
+| `phoenix` | `127.0.0.1:6006` | Local OpenTelemetry traces and LLM/RAG spans |
+| `loki`, `alloy` | internal | Container log collection and storage |
+
+All host-published ports bind to loopback (`127.0.0.1`) for local development and interview demos. Internal service-to-service traffic stays on the Compose network. This Compose file still bind-mounts source code for development; use a separate hardened deployment, TLS, secret management, backups, and restricted admin access before any network-facing deployment.
 
 ---
 
@@ -68,7 +72,7 @@ For the full system breakdown (data model, pipelines, auth flow, caching, and sc
 
 ### 1. Configure `.env`
 
-Create a `.env` file in the repository root with the required settings (see [Environment Variables](#environment-variables) below).
+Copy `.env.example` to `.env` in the repository root, then replace all `CHANGE_ME` values. The demo seed needs a strong `DEMO_ADMIN_PASSWORD`; Grafana requires a separate strong `GRAFANA_ADMIN_PASSWORD` and Compose refuses the insecure `admin/admin` default. Set `MODEL_API_KEY` for catalog suggestions and skill drafting. SMTP is needed for self-service signup and password recovery; the seeded demo admin can sign in without email delivery. Keep `.env` local and do not include it in screenshots or commits.
 
 ### 2. Start the stack
 
@@ -86,8 +90,30 @@ docker compose exec app alembic upgrade head
 
 - Web UI: `http://localhost:3000`
 - API docs: `http://localhost:8000/docs`
-- Grafana: `http://localhost:3001`
-- Prometheus: `http://localhost:9090`
+- Grafana: `http://127.0.0.1:3001`
+- Prometheus: `http://127.0.0.1:9090`
+- Phoenix traces: `http://127.0.0.1:6006`
+
+### Prepare repeatable demo data
+
+After the containers are healthy, apply migrations and create a demo administrator, sample domains, three knowledge packs, and a starter bundle:
+
+```bash
+docker compose exec app alembic upgrade head
+docker compose exec app python -m scripts.seed_demo
+```
+
+The seed is idempotent: it adds missing records and links without deleting data, resetting passwords, or changing an existing user's role. It refuses to reuse a non-admin account. Sign in with the `DEMO_ADMIN_EMAIL` and `DEMO_ADMIN_PASSWORD` from `.env`, open the configurator, and use **MVP Demo Bundle** as the starting point. The packs are catalog fixtures; queue web discovery for one to add source documents to RAG. A ready bundle does not imply its packs already contain indexed documents.
+
+Run the optional full-flow smoke test to verify catalog hint, web discovery, RAG indexing and retrieval, grounded skill generation, bundle attachment, and ZIP export:
+
+```bash
+docker compose exec app python -m scripts.smoke_demo
+```
+
+The smoke test calls the configured LLM provider and local judge, then creates or reuses `mvp-smoke-linux-kernel` and saves a grounded skill in `MVP Demo Bundle`. It reports if the hint-selected packs have no relevant indexed sources and continues with the fixed, indexed smoke pack. It does not reset data; repeated runs reuse the pack and can add another skill to the bundle. Use a fresh demo account for a presentation run if the hourly hint/draft rate limit was reached during rehearsal.
+
+For the full demo flow, verify that the `worker`, `searxng`, `llama-judge`, and `qdrant` services are healthy. Local web discovery requires the configured GGUF judge model and NVIDIA Container Toolkit; alternatively point `JUDGE_BASE_URL` at a compatible judge endpoint and omit the `llama-judge` service.
 
 ---
 

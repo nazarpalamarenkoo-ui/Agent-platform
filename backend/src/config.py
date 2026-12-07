@@ -34,6 +34,11 @@ class Settings(BaseSettings):
     FRONTEND_URL: str
     
     MODEL_API_KEY: str
+
+    # Used only by the explicit, idempotent local demo seeder.
+    DEMO_ADMIN_EMAIL: str | None = None
+    DEMO_ADMIN_USERNAME: str = "demo-admin"
+    DEMO_ADMIN_PASSWORD: str | None = None
     
     AGENTIC_STRATEGY: Literal["heuristic", "llm"] = "llm"
     
