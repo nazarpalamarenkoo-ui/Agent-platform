@@ -183,4 +183,11 @@ npm run build
 ├── searxng/                 # SearXNG configuration
 ├── models/                  # Local GGUF models for llama-judge (not committed)
 ├── docker-compose.yml
+└── LICENSE
 ```
+
+---
+
+## License
+
+This project is licensed under the MIT License — see [LICENSE](LICENSE) for details.

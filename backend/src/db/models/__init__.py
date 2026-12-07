@@ -25,5 +25,6 @@ from . import (
     background_jobs,
     notification,
     skill_access_logs,
+    skill_draft_feedback,
     config_bundle_agents
 )
