@@ -15,6 +15,7 @@ from src.core.logging import (
     request_id_ctx,
 )
 from src.core.metrics import metrics_registry
+from src.core.tracing import trace_span
 from src.db.db_connection import engine, get_db
 from src.dependencies import get_qdrant_client
 
@@ -63,7 +64,15 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         start = time.perf_counter()
         metrics_registry.track_http_in_progress(1)
         try:
-            response = await call_next(request)
+            with trace_span(
+                "http.request",
+                {
+                    "http.request.method": request.method,
+                    "url.path": request.url.path,
+                    "request_id": req_id,
+                },
+            ):
+                response = await call_next(request)
         except Exception:
             duration_s = time.perf_counter() - start
             duration_ms = round(duration_s * 1000, 2)

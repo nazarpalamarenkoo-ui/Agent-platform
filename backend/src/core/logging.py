@@ -7,6 +7,8 @@ import os
 import sys
 from typing import Any, Iterator
 
+from opentelemetry import trace
+
 request_id_ctx: ContextVar[str] = ContextVar("request_id", default="-")
 job_id_ctx: ContextVar[int | str | None] = ContextVar("job_id", default=None)
 user_id_ctx: ContextVar[int | str | None] = ContextVar("user_id", default=None)
@@ -114,6 +116,11 @@ class StructuredJsonFormatter(logging.Formatter):
             "user_id": getattr(record, "user_id", None) or user_id_ctx.get(),
             "event": record.getMessage(),
         }
+
+        span_context = trace.get_current_span().get_span_context()
+        if span_context.is_valid:
+            payload["trace_id"] = f"{span_context.trace_id:032x}"
+            payload["span_id"] = f"{span_context.span_id:016x}"
 
         for key, value in record.__dict__.items():
             if key not in _STANDARD_RECORD_ATTRS and not key.startswith("_"):

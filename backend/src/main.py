@@ -24,6 +24,7 @@ from src.api.routers.my_tools import router as my_tools_router
 from src.api.routers.user_content import router as user_content_router
 from src.config import settings
 from src.core.logging import configure_logging
+from src.core.tracing import configure_tracing
 from src.db.db_connection import dispose_engine
 from src.dependencies import close_singletons, warmup_singletons
 from src.observability import RequestContextMiddleware, health_router
@@ -34,6 +35,7 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     configure_logging()
+    configure_tracing("platform-api")
     app.state.arq_pool = await create_pool(RedisSettings.from_dsn(settings.REDIS_URL))
     preload_ml = bool(getattr(settings, "PRELOAD_ML_MODELS", True))
     await warmup_singletons(preload_ml_models=preload_ml)

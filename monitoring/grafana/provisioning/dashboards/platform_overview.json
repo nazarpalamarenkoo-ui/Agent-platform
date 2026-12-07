@@ -1,10 +1,10 @@
 {
   "uid": "platform-observability",
   "title": "Platform API & LLM Observability",
-  "tags": ["platform", "fastapi", "llm", "rag"],
+  "tags": ["platform", "fastapi", "llm", "rag", "llmops"],
   "timezone": "browser",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "refresh": "10s",
   "panels": [
     {
@@ -51,7 +51,7 @@
     },
     {
       "id": 4,
-      "title": "LLM Calls by Status (Success / Rate Limit / Transient Error)",
+      "title": "LLM Calls by Model & Status (Cloud + Judge)",
       "type": "timeseries",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
@@ -64,10 +64,71 @@
       ]
     },
     {
+      "id": 7,
+      "title": "LLM Call Latency p95 by Model (seconds)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, model) (rate(platform_llm_call_duration_seconds_bucket[5m])))",
+          "legendFormat": "p95 {{model}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Prompt Invocations by Name & Version",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "sum by (prompt_name, prompt_version) (platform_llm_prompt_calls_total)",
+          "legendFormat": "{{prompt_name}} v{{prompt_version}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Skill Draft Outcomes (Clean / Edited / Discarded / Failed)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 24 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "sum by (outcome, grounded) (platform_skill_draft_outcomes_total)",
+          "legendFormat": "{{outcome}} (grounded={{grounded}})",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "LLM Parse Failures & Fallbacks",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 24 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "sum by (operation, model) (platform_llm_parse_failures_total)",
+          "legendFormat": "parse_fail: {{operation}} ({{model}})",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (operation, reason) (platform_llm_fallbacks_total)",
+          "legendFormat": "fallback: {{operation}} [{{reason}}]",
+          "refId": "B"
+        }
+      ]
+    },
+    {
       "id": 5,
       "title": "SQLAlchemy DB Connection Pool",
       "type": "timeseries",
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 32 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
@@ -81,7 +142,7 @@
       "id": 6,
       "title": "Active HTTP Requests In Progress",
       "type": "stat",
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 32 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
@@ -90,6 +151,26 @@
           "refId": "A"
         }
       ]
+    },
+    {
+      "id": 11,
+      "title": "API & Worker Logs (Loki)",
+      "type": "logs",
+      "gridPos": { "h": 12, "w": 24, "x": 0, "y": 40 },
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [
+        {
+          "expr": "{job=\"docker\", service=~\"platform-api|platform-worker\"}",
+          "refId": "A"
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": true,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "enableLogDetails": true
+      }
     }
   ]
 }

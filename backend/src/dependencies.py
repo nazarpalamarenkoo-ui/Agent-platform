@@ -72,6 +72,7 @@ from src.repositories.background_job_repo import BackgroundJobRepository
 from src.catalog.draft.generator import SkillDraftGenerator
 from src.catalog.draft.planner import DraftPlanner
 from src.repositories.skill_access_log_repo import SkillAccessLogRepository
+from src.repositories.skill_draft_feedback_repo import SkillDraftFeedbackRepository
 from src.services.admin_user_content_service import AdminUserContentService
 from src.services.user_tool_service import UserToolService
 from src.services.user_service import UserService
@@ -714,6 +715,12 @@ async def get_draft_planner(
 ) -> DraftPlanner:
     return DraftPlanner(llm_client=llm_client, pack_repo=pack_repo)
 
+async def get_skill_draft_feedback_repo(
+    session: AsyncSession = Depends(get_db),
+) -> SkillDraftFeedbackRepository:
+    return SkillDraftFeedbackRepository(session)
+
+
 async def get_skill_draft_service(
     job_repo: BackgroundJobRepository = Depends(get_background_job_repo),
     arq_pool: ArqRedis = Depends(get_arq_pool),
@@ -724,6 +731,7 @@ async def get_skill_draft_service(
     pack_repo: KnowledgePackRepository = Depends(get_pack_repo),
     planner: DraftPlanner = Depends(get_draft_planner),
     token_repo: TokenUsageEventRepository = Depends(get_token_repo),
+    feedback_repo: SkillDraftFeedbackRepository = Depends(get_skill_draft_feedback_repo),
 ) -> SkillDraftService:
     return SkillDraftService(
         job_repo=job_repo,
@@ -735,6 +743,7 @@ async def get_skill_draft_service(
         pack_repo=pack_repo,
         planner=planner,
         token_repo=token_repo,
+        feedback_repo=feedback_repo,
     )
     
 async def get_user_tool_service(

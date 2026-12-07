@@ -52,6 +52,10 @@ class PlatformMetricsRegistry:
             self._llm_calls_total: dict[tuple[str, str], int] = defaultdict(int)
             self._llm_tokens_total: dict[tuple[str, str], int] = defaultdict(int)
             self._llm_duration: dict[str, _HistogramSeries] = {}
+            self._llm_prompt_calls_total: dict[tuple[str, str, str], int] = defaultdict(int)
+            self._llm_parse_failures_total: dict[tuple[str, str], int] = defaultdict(int)
+            self._llm_fallbacks_total: dict[tuple[str, str], int] = defaultdict(int)
+            self._skill_draft_outcomes_total: dict[tuple[str, str], int] = defaultdict(int)
 
             self._arq_jobs_total: dict[tuple[str, str], int] = defaultdict(int)
             self._arq_job_duration: dict[str, _HistogramSeries] = {}
@@ -108,6 +112,34 @@ class PlatformMetricsRegistry:
             resolved_total = int(total_tokens or (prompt_tokens + completion_tokens))
             if resolved_total > 0:
                 self._llm_tokens_total[(model, "total")] += resolved_total
+
+    def observe_prompt_use(
+        self,
+        *,
+        prompt_name: str,
+        prompt_version: str,
+        prompt_sha256: str = "",
+    ) -> None:
+        with self._lock:
+            self._llm_prompt_calls_total[(prompt_name, prompt_version, prompt_sha256)] += 1
+
+    def observe_llm_parse_failure(self, *, operation: str, model: str = "unknown") -> None:
+        with self._lock:
+            self._llm_parse_failures_total[(operation, model)] += 1
+
+    def observe_llm_fallback(self, *, operation: str, reason: str) -> None:
+        with self._lock:
+            self._llm_fallbacks_total[(operation, reason)] += 1
+
+    def observe_skill_draft_outcome(
+        self,
+        *,
+        outcome: str,
+        grounded: bool | None = None,
+    ) -> None:
+        grounded_label = "unknown" if grounded is None else ("true" if grounded else "false")
+        with self._lock:
+            self._skill_draft_outcomes_total[(outcome, grounded_label)] += 1
 
     def observe_arq_job(
         self,
@@ -176,6 +208,38 @@ class PlatformMetricsRegistry:
                 lines.append(f"platform_llm_call_duration_seconds_bucket{inf_lbl} {series.count}")
                 lines.append(f"platform_llm_call_duration_seconds_sum{base_lbl} {series.sum:.6f}")
                 lines.append(f"platform_llm_call_duration_seconds_count{base_lbl} {series.count}")
+
+            lines.append("# HELP platform_llm_prompt_calls_total Prompt invocations by prompt name and version.")
+            lines.append("# TYPE platform_llm_prompt_calls_total counter")
+            for (prompt_name, prompt_version, prompt_sha256), count in sorted(
+                self._llm_prompt_calls_total.items()
+            ):
+                lbl = _format_labels(
+                    {
+                        "prompt_name": prompt_name,
+                        "prompt_version": prompt_version,
+                        "sha256": prompt_sha256,
+                    }
+                )
+                lines.append(f"platform_llm_prompt_calls_total{lbl} {count}")
+
+            lines.append("# HELP platform_llm_parse_failures_total LLM response parsing/validation failures.")
+            lines.append("# TYPE platform_llm_parse_failures_total counter")
+            for (operation, model), count in sorted(self._llm_parse_failures_total.items()):
+                lbl = _format_labels({"operation": operation, "model": model})
+                lines.append(f"platform_llm_parse_failures_total{lbl} {count}")
+
+            lines.append("# HELP platform_llm_fallbacks_total Deterministic fallbacks triggered by LLM failures/timeouts.")
+            lines.append("# TYPE platform_llm_fallbacks_total counter")
+            for (operation, reason), count in sorted(self._llm_fallbacks_total.items()):
+                lbl = _format_labels({"operation": operation, "reason": reason})
+                lines.append(f"platform_llm_fallbacks_total{lbl} {count}")
+
+            lines.append("# HELP platform_skill_draft_outcomes_total Skill draft lifecycle outcomes (generated, accepted_clean, accepted_edited, discarded, failed).")
+            lines.append("# TYPE platform_skill_draft_outcomes_total counter")
+            for (outcome, grounded), count in sorted(self._skill_draft_outcomes_total.items()):
+                lbl = _format_labels({"outcome": outcome, "grounded": grounded})
+                lines.append(f"platform_skill_draft_outcomes_total{lbl} {count}")
 
             # 3. ARQ background job metrics
             lines.append("# HELP platform_arq_jobs_total Total background jobs by job_name and status.")
