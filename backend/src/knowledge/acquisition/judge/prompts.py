@@ -1,3 +1,7 @@
+from src.core.prompts import register_prompt
+
+JUDGE_PROMPT_VERSION = "1.0.0"
+
 DOCUMENT_CATEGORIES = (
     "paper",
     "official_docs",
@@ -112,3 +116,5 @@ USER_PROMPT_TEMPLATE = (
     "Your response must contain exactly these keys, once each: {keys}\n\n"
     "{documents}"
 )
+
+JUDGE_PROMPT_SPEC = register_prompt("knowledge_judge", JUDGE_PROMPT_VERSION, JUDGE_SYSTEM_PROMPT)

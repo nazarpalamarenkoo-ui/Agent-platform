@@ -1,5 +1,6 @@
 import logging
 from typing import List, Optional
+from src.core.tracing import set_retrieval_span_attributes, trace_span
 
 from src.rag.retrieval.agentic.evaluator.base import BaseEvaluator
 from src.rag.retrieval.agentic.exceptions import LLMRateLimitError
@@ -63,6 +64,16 @@ class AgenticOrchestrator:
         self.rrf_k = rrf_k
 
     async def retrieve(self, query: str, knowledge_packs: list[str]) -> AgenticContext:
+        with trace_span(
+            "rag.agentic_retrieval",
+            {"retrieval.knowledge_packs": ",".join(knowledge_packs)},
+        ) as span:
+            context = await self._retrieve(query, knowledge_packs)
+            set_retrieval_span_attributes(span, query=query, documents=context.evidence)
+            span.set_attribute("retrieval.iterations", len(context.iterations))
+            return context
+
+    async def _retrieve(self, query: str, knowledge_packs: list[str]) -> AgenticContext:
         try:
             plan = await self.planner.create(query, knowledge_packs)
         except LLMRateLimitError as e:

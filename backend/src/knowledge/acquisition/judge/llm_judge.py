@@ -1,6 +1,7 @@
 import logging
 import re
 
+from src.core.metrics import metrics_registry
 from src.knowledge.acquisition.judge.exceptions import (
     JudgeClientError,
     JudgeParseError,
@@ -11,6 +12,7 @@ from src.knowledge.acquisition.judge.models import JudgeItem, JudgeSource, Trust
 from src.knowledge.acquisition.judge.parse import parse
 from src.knowledge.acquisition.judge.prompts import (
     DOCUMENT_BLOCK_TEMPLATE,
+    JUDGE_PROMPT_SPEC,
     JUDGE_SYSTEM_PROMPT,
     USER_PROMPT_TEMPLATE,
 )
@@ -71,14 +73,25 @@ class LLMJudge:
             temperature = self.temperatures[min(attempt, len(self.temperatures) - 1)]
 
             try:
+                metrics_registry.observe_prompt_use(
+                    prompt_name=JUDGE_PROMPT_SPEC.name,
+                    prompt_version=JUDGE_PROMPT_SPEC.version,
+                    prompt_sha256=JUDGE_PROMPT_SPEC.sha256,
+                )
                 raw = await self.client.complete_json(
                     JUDGE_SYSTEM_PROMPT, prompt, temperature
                 )
                 items = parse(raw, keys)
             except JudgeClientError as e:
+                metrics_registry.observe_llm_fallback(operation="knowledge_judge", reason="client_error")
                 logger.warning("Judge server error, batch of %d skipped: %s", len(batch), e)
                 return self._fallback(batch, f"judge server unavailable: {e}")
             except (JudgeParseError, JudgeValidationError) as e:
+                if isinstance(e, JudgeValidationError):
+                    metrics_registry.observe_llm_parse_failure(
+                        operation="knowledge_judge",
+                        model=getattr(self.client, "model", "unknown"),
+                    )
                 last_error = str(e)
                 logger.warning(
                     "Judge attempt %d/%d failed: %s",
@@ -102,6 +115,7 @@ class LLMJudge:
                 for doc in batch
             ]
 
+        metrics_registry.observe_llm_fallback(operation="knowledge_judge", reason="retries_exhausted")
         return self._fallback(batch, f"invalid response after retries: {last_error}")
 
     def _build_prompt(self, batch: list[DocumentCandidate]) -> str:

@@ -1,3 +1,7 @@
+from src.core.prompts import register_prompt
+
+HINT_PROMPT_VERSION = "1.0.0"
+
 HINT_SYSTEM_PROMPT = """You are a catalog assistant that helps a user assemble
 an AI agent configuration from an EXISTING, CLOSED catalog.
 
@@ -66,3 +70,5 @@ HINT_USER_TEMPLATE = """User request: {intent}
 
 {packs_section}
 """
+
+HINT_PROMPT_SPEC = register_prompt("catalog_hint", HINT_PROMPT_VERSION, HINT_SYSTEM_PROMPT)

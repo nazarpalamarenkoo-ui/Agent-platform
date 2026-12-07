@@ -15,6 +15,8 @@ from openai import (
     RateLimitError,
 )
 from src.core.metrics import metrics_registry
+from src.core.logging import get_job_id, get_request_id, get_user_id
+from src.core.tracing import set_llm_span_attributes, trace_span
 from src.rag.retrieval.agentic.exceptions import LLMRateLimitError, LLMClientError, LLMParseError
 
 logger = logging.getLogger(__name__)
@@ -75,6 +77,7 @@ class LLMClient:
             api_key=api_key,
             base_url=base_url,
         )
+        self.base_url = base_url
         self.model = model
         self.max_retries = max_retries
         self.retry_delay = retry_delay
@@ -104,7 +107,36 @@ class LLMClient:
                 }
                 if self.timeout != DEFAULT_TIMEOUT:
                     create_kwargs["timeout"] = self.timeout
-                response = await self._client.chat.completions.create(**create_kwargs)
+                with trace_span(
+                    "llm.chat.completion",
+                    {
+                        "gen_ai.system": "openai_compatible",
+                        "gen_ai.request.model": self.model,
+                        "llm.operation": "complete",
+                        "request_id": get_request_id(),
+                        "job_id": get_job_id(),
+                        "user_id": get_user_id(),
+                    },
+                ) as span:
+                    provider = "groq" if "groq" in self.base_url.lower() else "openai_compatible"
+                    set_llm_span_attributes(
+                        span,
+                        messages=messages,
+                        model=self.model,
+                        provider=provider,
+                        system_prompt=system,
+                    )
+                    response = await self._client.chat.completions.create(**create_kwargs)
+                    choice = response.choices[0]
+                    set_llm_span_attributes(
+                        span,
+                        messages=messages,
+                        model=self.model,
+                        output=choice.message.content or "",
+                        usage=getattr(response, "usage", None),
+                        provider=provider,
+                        system_prompt=system,
+                    )
                 call_duration = time.perf_counter() - call_start
                 usage = getattr(response, "usage", None)
                 prompt_toks = _extract_int(usage, "prompt_tokens")
@@ -127,7 +159,6 @@ class LLMClient:
                         total_tokens=total_toks,
                     )
 
-                choice = response.choices[0]
                 if choice.finish_reason == "length":
                     # gpt-oss is a reasoning model: reasoning tokens count
                     # against max_tokens, so the JSON can get cut off.
@@ -192,6 +223,7 @@ class LLMClient:
             return json.loads(cleaned.strip())
 
         except (json.JSONDecodeError, IndexError) as e:
+            metrics_registry.observe_llm_parse_failure(operation="complete_json", model=self.model)
             logger.error(f"Unable to parse the JSON: {raw[:200]}")
             raise LLMParseError(
                 f"Invalid JSON in the LLM response"

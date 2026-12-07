@@ -1,10 +1,15 @@
 import logging
-from typing import List
+from typing import List, LiteralString
 from pydantic import ValidationError
+from src.core.metrics import metrics_registry
 from src.rag.retrieval.agentic.exceptions import LLMParseError
 from src.rag.retrieval.agentic.llm_client import LLMClient
 from src.rag.retrieval.agentic.models import RetrievalEvaluation, RetrievalEvidence
-from src.rag.retrieval.agentic.prompts import EVALUATOR_USER_TEMPLATE, EVALUATOR_SYSTEM
+from src.rag.retrieval.agentic.prompts import (
+    AGENTIC_EVALUATOR_PROMPT_SPEC,
+    EVALUATOR_SYSTEM,
+    EVALUATOR_USER_TEMPLATE,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -16,12 +21,7 @@ class LLMEvaluator:
         self.evidence_count = evidence_count
         self.max_chars = max_chars
 
-    def _format_evidence(self, evidences: List[RetrievalEvidence], count: int, max_chars: int):
-        # The orchestrator already passes unique chunks ranked best-first
-        # (weighted RRF). Do NOT re-sort by `score`: it is the fused score now,
-        # and raw reranker scores of different subqueries are not comparable.
-        # The score is also not shown to the LLM - tiny RRF numbers would be
-        # read as "low confidence". Dedupe defensively, keep the given order.
+    def _format_evidence(self, evidences: List[RetrievalEvidence], count: int, max_chars: int) -> tuple[LiteralString, int]:
         seen: set[str] = set()
         selected: list[RetrievalEvidence] = []
         for ev in evidences:
@@ -53,6 +53,11 @@ class LLMEvaluator:
         )
 
         try:
+            metrics_registry.observe_prompt_use(
+                prompt_name=AGENTIC_EVALUATOR_PROMPT_SPEC.name,
+                prompt_version=AGENTIC_EVALUATOR_PROMPT_SPEC.version,
+                prompt_sha256=AGENTIC_EVALUATOR_PROMPT_SPEC.sha256,
+            )
             response = await self.llm_client.complete_json(prompt=prompt, system=EVALUATOR_SYSTEM)
 
             return RetrievalEvaluation(
@@ -65,6 +70,7 @@ class LLMEvaluator:
             )
 
         except (LLMParseError, ValidationError, KeyError) as e:
+            metrics_registry.observe_llm_fallback(operation="agentic_evaluator", reason=type(e).__name__)
             logger.warning(f"LLMEvaluator failed to parse response, using fallback: {e}")
             return RetrievalEvaluation(
                 coverage=0.0,

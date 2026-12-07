@@ -1,3 +1,8 @@
+from src.core.prompts import register_prompt
+
+PLANNER_PROMPT_VERSION = "1.0.0"
+EVALUATOR_PROMPT_VERSION = "1.0.0"
+
 PLANNER_SYSTEM = """You are a search query planner for a RAG system.
 Your task is to turn a user query into the smallest set of search subqueries
 that will retrieve the document chunks needed to answer it.
@@ -102,3 +107,6 @@ Coverage check: authentication -> covered (JWT chunk); rate limiting -> NOT cove
 {{"sufficient": false, "coverage": 0.5, "confidence": 0.85, "redundancy": 0.0,
   "missing_topics": ["rate limiting"], "retry_queries": ["REST API rate limiting implementation"]}}
 """
+
+AGENTIC_PLANNER_PROMPT_SPEC = register_prompt("agentic_planner", PLANNER_PROMPT_VERSION, PLANNER_SYSTEM)
+AGENTIC_EVALUATOR_PROMPT_SPEC = register_prompt("agentic_evaluator", EVALUATOR_PROMPT_VERSION, EVALUATOR_SYSTEM)

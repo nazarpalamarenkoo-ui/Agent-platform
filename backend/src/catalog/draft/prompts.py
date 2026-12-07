@@ -1,3 +1,7 @@
+from src.core.prompts import register_prompt
+
+DRAFT_PROMPT_VERSION = "1.0.0"
+
 DRAFT_SYSTEM_PROMPT = """You write reusable SKILL files for an AI agent. A skill is a
 markdown instruction document the agent loads when a matching task appears.
 
@@ -37,3 +41,5 @@ DRAFT_USER_TEMPLATE = """Skill request:
 {intent}
 
 {hints}{sources}"""
+
+DRAFT_PROMPT_SPEC = register_prompt("skill_draft", DRAFT_PROMPT_VERSION, DRAFT_SYSTEM_PROMPT)

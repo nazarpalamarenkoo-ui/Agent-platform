@@ -46,7 +46,7 @@ class FakeRepo:
         self.rows = {r.id: r for r in rows}
         self.calls: list[tuple] = []
 
-    async def get_active(self, id_):
+    async def get_active(self, id_, viewer_id=None):
         self.calls.append(("get_active", id_))
         return self.rows.get(id_)
 
