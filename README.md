@@ -34,6 +34,19 @@ Prometheus (:9090) scrapes API + Worker ──► Grafana (:3001)
 
 For the full system breakdown (data model, pipelines, auth flow, caching, and scaling notes), see [ARCHITECTURE.md](ARCHITECTURE.md).
 
+### Frontend
+
+The frontend is a React single-page application in `frontend/`, built with React 19, TypeScript, Vite, React Router, TanStack Query, and Tailwind CSS. In Docker, Nginx serves the production bundle and proxies `/api/*` requests to the FastAPI service. During local development, Vite serves the app and uses the configured API base URL.
+
+The main user journey is:
+
+1. **Home (`/`)** explains the product and directs visitors to sign in or create an account.
+2. **Configurator (`/config`)** combines agent profiles, skills, tools, and knowledge packs into a configuration bundle. The catalog hint can recommend components and queue a skill draft.
+3. **Skill draft review** shows the generated `SKILL.md` and its sources for user review before saving it to the private library.
+4. **Profile and bundles (`/profile`)** provide access to saved bundles, private skills and tools, device tokens, and export history. A bundle can be downloaded as a ZIP archive.
+
+The application shell and pages are in `frontend/src/pages/` and `frontend/src/layouts/`; reusable builder UI is in `frontend/src/components/builder/`. Typed API modules are in `frontend/src/api/`, shared HTTP and error handling in `frontend/src/lib/http.ts`, and server-state fetching/mutations in `frontend/src/hooks/`. Authentication uses an in-memory access token with the refresh token held in an HttpOnly cookie; `RequireAuth` and `GuestOnly` guard routes. See [ARCHITECTURE.md](ARCHITECTURE.md#10-frontend-architecture-frontendsrc) for the full component map.
+
 ### Services & Ports
 
 | Service | Port | Purpose |
@@ -183,6 +196,57 @@ cd frontend
 npm test -- --run
 npm run build
 ```
+
+---
+
+## Product Readiness Roadmap
+
+This roadmap separates a repeatable local demo from a product that can be offered to external users. The current Compose setup is intended for local development and demos; it is **not a production deployment**. Complete the phases in order and keep the acceptance checks as release gates.
+
+### Phase 1 — Repeatable demo / MVP
+
+- [x] Provide an idempotent demo seed and a documented end-to-end smoke flow.
+- [x] Keep local Compose host ports bound to `127.0.0.1` and require an explicit Grafana password.
+- [x] Show a clear outcome when a selected pack has no relevant indexed sources.
+
+**Exit criteria:** the demo can be repeated successfully from the documented starting state, the no-source case is understandable, and the presenter can explain each component shown.
+
+### Phase 2 — Public beta quality
+
+- [ ] Add a CI pipeline for backend lint/type checks and tests, frontend lint/tests/build, database migration checks, and dependency/image vulnerability scanning.
+- [ ] Add browser-level end-to-end coverage for sign-up/sign-in, the bundle builder, draft review, and export, including empty, loading, and failure states.
+- [ ] Define and exercise retry, timeout, idempotency, and failure handling for ARQ jobs; expose failed jobs so they can be inspected and retried safely.
+- [ ] Review authorization and ownership checks for every user-owned resource; add tests for cross-user access and admin-only actions.
+- [ ] Document user-facing behavior and support procedures, including email setup, account recovery, source discovery, and known limits of grounded generation.
+
+**Exit criteria:** changes are checked automatically, core flows have repeatable browser coverage, background failures are diagnosable, and user data boundaries have explicit tests.
+
+### Phase 3 — Production deployment and operations
+
+- [ ] Create a production deployment configuration separate from the development Compose file: immutable built images, no source-code bind mounts, private database/vector/monitoring networks, and only the required web entry point exposed.
+- [ ] Terminate HTTPS at a maintained reverse proxy or load balancer; configure production CORS, trusted hosts, secure cookies, and authenticated access to operational dashboards.
+- [ ] Move secrets to the deployment environment's secret manager, rotate credentials, and remove insecure defaults from every deployment path.
+- [ ] Set up automated PostgreSQL and Qdrant backups, retention policies, and scheduled restore drills with documented recovery objectives.
+- [ ] Define service-level indicators and alert thresholds for API errors/latency, worker queue age/failures, database and Qdrant availability, and LLM provider errors/limits. Route alerts to an actively monitored channel.
+- [ ] Set retention and deletion policies for accounts, generated content, logs, traces, and indexed source data; verify that account deletion removes or anonymizes associated records as intended.
+- [ ] Deploy through staging before production, with controlled Alembic migrations, rollback guidance, release notes, and a post-deploy smoke check.
+
+**Exit criteria:** a staging restore and release have been exercised, production services are not directly exposed, operators receive actionable alerts, and deployment/recovery steps are documented and tested.
+
+### Phase 4 — Ongoing product improvement
+
+- [ ] Collect user feedback on saved, edited, and discarded drafts with clear consent and a defined retention policy.
+- [ ] Build a reviewed evaluation dataset and run deterministic checks plus faithfulness/relevance evaluations when prompts or retrieval settings change.
+- [ ] Use trace and feedback evidence to prioritize quality improvements; do not treat LLM judge scores as a substitute for human review.
+- [ ] Track product adoption and operational cost with privacy-aware metrics, then prioritize improvements based on observed usage.
+
+**Exit criteria:** product changes are informed by reviewed user outcomes and repeatable quality checks, with data collection and retention documented.
+
+### Readiness labels
+
+- **Demo-ready:** Phase 1 exit criteria pass on the target demo machine.
+- **Public-beta-ready:** Phase 2 exit criteria pass and users are told the service is a beta with its current limits.
+- **Production-ready:** Phase 3 exit criteria pass in the intended deployment environment; a successful local Docker demo alone does not meet this bar.
 
 ---
 

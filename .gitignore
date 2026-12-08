@@ -1,0 +1,12 @@
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+
+# Local model weights are large and should not be committed
+models/*.gguf
+
+# Python-generated files
+__pycache__/
+*.py[cod]
+.pytest_cache/
