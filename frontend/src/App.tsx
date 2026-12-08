@@ -14,6 +14,7 @@ import { NotificationsPage } from "@/pages/NotificationsPage"
 import { ConfiguratorPage } from "@/pages/ConfiguratorPage" 
 import { ProfilePage } from "@/pages/ProfilePage"
 import { UserProfilePage } from "@/pages/admin/UserProfilePage"
+import { HomePage } from "@/pages/HomePage"
 
 const loading = (
   <p className="p-6 font-mono text-xs text-muted-foreground">Loading…</p>
@@ -22,6 +23,8 @@ const loading = (
 export default function App() {
   return (
     <Routes>
+      <Route path="/" element={<HomePage />} />
+
       <Route element={<AuthLayout />}>
         <Route element={<GuestOnly />}>
           <Route path="/login" element={<LoginPage />} />
@@ -35,7 +38,7 @@ export default function App() {
       
       <Route element={<RequireAuth fallback={loading} />}>
         <Route element={<AppLayout />}>
-          <Route index element={<ProfilePage />} />
+          <Route path="/profile" element={<ProfilePage />} />
           <Route path="/config" element={<ConfiguratorPage />} />
           <Route path="/notifications" element={<NotificationsPage />} />
 

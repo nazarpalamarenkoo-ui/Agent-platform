@@ -12,7 +12,7 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { to: "/", label: "Profile", end: true },
+  { to: "/profile", label: "Profile", end: true },
   { to: "/config", label: "Configurator" },
 ]
 
